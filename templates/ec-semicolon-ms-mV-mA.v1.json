@@ -1,0 +1,24 @@
+{
+  "labcsv_template": 1,
+  "id": "ec-semicolon-ms-mV-mA",
+  "version": 1,
+  "profile": "electrochemistry",
+  "signature": {
+    "delimiter": ";",
+    "decimal": ",",
+    "header": ["t/ms", "E/mV", "I/mA"],
+    "unit_row": null,
+    "blocks": "single"
+  },
+  "data_start": "after_header",
+  "fields": {
+    "time_s": {"source": "t/ms", "unit": "ms"},
+    "potential_V": {"source": "E/mV", "unit": "mV"},
+    "current_A": {"source": "I/mA", "unit": "mA"}
+  },
+  "conditions": {
+    "reference_electrode": {"value": "unknown", "origin": "template"},
+    "current_sign_convention": {"value": "anodic_positive", "origin": "template"}
+  },
+  "per_file_required": []
+}

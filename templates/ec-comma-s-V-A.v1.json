@@ -1,0 +1,24 @@
+{
+  "labcsv_template": 1,
+  "id": "ec-comma-s-V-A",
+  "version": 1,
+  "profile": "electrochemistry",
+  "signature": {
+    "delimiter": ",",
+    "decimal": ".",
+    "header": ["t/s", "E/V", "I/A"],
+    "unit_row": null,
+    "blocks": "single"
+  },
+  "data_start": "after_header",
+  "fields": {
+    "time_s": {"source": "t/s", "unit": "s"},
+    "potential_V": {"source": "E/V", "unit": "V"},
+    "current_A": {"source": "I/A", "unit": "A"}
+  },
+  "conditions": {
+    "reference_electrode": {"value": "unknown", "origin": "template"},
+    "current_sign_convention": {"value": "anodic_positive", "origin": "template"}
+  },
+  "per_file_required": []
+}

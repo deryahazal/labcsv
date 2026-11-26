@@ -1,0 +1,364 @@
+"""Field mapping, unit conversion and the file state machine.
+
+``convert_parsed`` takes what a reader produced and a template, and decides:
+
+1. no table                                   -> ``unsupported``
+2. template signature does not fit the file   -> ``needs_review`` (drift)
+3. any problem while converting               -> ``needs_review``
+   (issue lines, unparseable or ambiguous cells, missing per-file values,
+   file metadata that contradicts a template or user value)
+4. otherwise                                  -> ``converted``
+
+Points are computed even for ``needs_review`` so that a report can show them,
+but a standard CSV is written only for ``converted`` files.
+
+Rules kept here, in one place:
+
+- source order is never changed (``seq`` follows the file);
+- an empty cell stays missing (``None``); it is not zero and not a problem;
+- a non-empty cell that is not a number under the chosen decimal mark is a
+  problem; nothing is guessed;
+- unmapped columns are kept as raw source text in ``aux``.
+"""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from labcsv.lines import LineKind
+from labcsv.numbers import DecimalMark, NumberParseError, parse_number
+from labcsv.readers.base import Block, ParsedFile
+from labcsv.template import (
+    PROFILES,
+    Drift,
+    Template,
+    compare_signature,
+    select_blocks,
+    signature_of,
+)
+from labcsv.units import InexactConversion, factor, to_si
+
+
+class Status(str, Enum):
+    CONVERTED = "converted"
+    NEEDS_REVIEW = "needs_review"
+    UNSUPPORTED = "unsupported"
+    ERROR = "error"
+
+
+# Standard output columns of the electrochemistry profile (docs/data-contract.md).
+EC_COLUMNS: tuple[str, ...] = (
+    "measurement_id",
+    "file_id",
+    "source_line",
+    "block_id",
+    "seq",
+    "time_s",
+    "potential_V",
+    "current_A",
+)
+AUX_PREFIX = "aux__"
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Something that keeps a file from being ``converted``."""
+
+    reason: str
+    line: int | None = None
+    column: str | None = None
+
+    def describe(self) -> str:
+        where = []
+        if self.line is not None:
+            where.append(f"line {self.line}")
+        if self.column is not None:
+            where.append(f"column {self.column!r}")
+        return (", ".join(where) + ": " if where else "") + self.reason
+
+
+@dataclass(frozen=True)
+class FieldReport:
+    """How one target field was produced (for the provenance record)."""
+
+    target: str
+    source: str
+    quantity: str
+    unit: str
+    factor: Decimal
+
+
+@dataclass(frozen=True)
+class ConditionValue:
+    value: str
+    origin: str  # "file", "template" or "user"
+
+
+@dataclass(frozen=True)
+class Point:
+    seq: int  # 0-based order inside the block, as in the source
+    source_line: int  # 1-based
+    block_id: str
+    values: Mapping[str, Decimal | None]  # target field -> SI value, None if empty
+    aux: Mapping[str, str]  # unmapped column -> raw source text
+
+
+@dataclass(frozen=True)
+class ConversionResult:
+    status: Status
+    file_id: str
+    template_id: str
+    template_version: int
+    decimal: DecimalMark | None  # mark used to read numbers
+    decimal_origin: str | None  # "template", "file" or "user"
+    fields: tuple[FieldReport, ...] = ()
+    points: tuple[Point, ...] = ()
+    aux_columns: tuple[str, ...] = ()
+    conditions: Mapping[str, ConditionValue] = field(default_factory=dict)
+    conflicts: Mapping[str, tuple[ConditionValue, ...]] = field(default_factory=dict)
+    drift: tuple[Drift, ...] = ()
+    problems: tuple[Problem, ...] = ()
+    warnings: tuple[str, ...] = ()
+    missing_cells: int = 0
+
+    def measurement_id(self, block_id: str) -> str:
+        return f"{self.file_id}:{block_id}"
+
+
+# --------------------------------------------------------------------------- decisions
+
+
+def _choose_decimal(
+    pf: ParsedFile, template: Template, override: DecimalMark | None
+) -> tuple[DecimalMark | None, str | None]:
+    if override is not None:
+        return override, "user"
+    if template.signature.decimal is not None:
+        return template.signature.decimal, "template"
+    if pf.decimal is not None:
+        return pf.decimal, "file"
+    return None, None
+
+
+def _resolve_values(
+    pf: ParsedFile, template: Template, user_values: Mapping[str, str]
+) -> tuple[dict[str, ConditionValue], dict[str, tuple[ConditionValue, ...]], list[Problem]]:
+    """Merge template conditions, file metadata and user values.
+
+    Precedence for the recorded value is user > file > template, but a file
+    value that differs from a template or user value is a conflict: both are
+    kept and the file needs review. Source information is never overwritten
+    silently.
+    """
+    resolved: dict[str, ConditionValue] = {}
+    conflicts: dict[str, tuple[ConditionValue, ...]] = {}
+    problems: list[Problem] = []
+
+    names = list(template.conditions) + [
+        n for n in template.per_file_required if n not in template.conditions
+    ]
+    names += [n for n in user_values if n not in names]
+    for name in names:
+        candidates: list[ConditionValue] = []
+        if name in template.conditions:
+            candidates.append(ConditionValue(template.conditions[name].value, "template"))
+        if name in pf.meta:
+            candidates.append(ConditionValue(pf.meta[name].value, "file"))
+        if name in user_values:
+            candidates.append(ConditionValue(user_values[name], "user"))
+        if not candidates:
+            continue
+        file_value = next((c for c in candidates if c.origin == "file"), None)
+        if file_value is not None and any(c.value != file_value.value for c in candidates):
+            conflicts[name] = tuple(candidates)
+            line = pf.meta[name].line
+            others = ", ".join(f"{c.origin}={c.value!r}" for c in candidates)
+            problems.append(Problem(f"conflicting values for {name!r}: {others}", line=line))
+        resolved[name] = max(candidates, key=lambda c: ("template", "file", "user").index(c.origin))
+
+    for name in template.per_file_required:
+        if name not in resolved:
+            problems.append(
+                Problem(f"required per-file value {name!r} is missing (use --set {name}=...)")
+            )
+    return resolved, conflicts, problems
+
+
+# --------------------------------------------------------------------------- conversion
+
+
+def _convert_block(
+    block: Block,
+    reports: tuple[FieldReport, ...],
+    mark: DecimalMark | None,
+    problems: list[Problem],
+) -> tuple[list[Point], tuple[str, ...], int]:
+    mapped = {r.source for r in reports}
+    aux_columns = tuple(c for c in block.columns if c not in mapped)
+    indexes = {r.target: block.column_index(r.source) for r in reports}
+    aux_indexes = {c: block.column_index(c) for c in aux_columns}
+    missing = 0
+    points: list[Point] = []
+    for seq, row in enumerate(block.rows):
+        values: dict[str, Decimal | None] = {}
+        for report in reports:
+            text = row.cells[indexes[report.target]]
+            if not text.strip():
+                values[report.target] = None
+                missing += 1
+                continue
+            try:
+                number = parse_number(text, mark)
+                values[report.target] = to_si(number, report.quantity, report.unit)
+            except (NumberParseError, InexactConversion) as exc:
+                problems.append(Problem(str(exc), line=row.line, column=report.source))
+                values[report.target] = None
+        aux = {c: row.cells[i] for c, i in aux_indexes.items()}
+        points.append(Point(seq, row.line, block.id, values, aux))
+    return points, aux_columns, missing
+
+
+def convert_parsed(
+    pf: ParsedFile,
+    template: Template,
+    file_id: str,
+    user_values: Mapping[str, str] | None = None,
+    decimal: DecimalMark | None = None,
+) -> ConversionResult:
+    """Apply a template to one parsed file. Never raises for bad data."""
+    user_values = user_values or {}
+    mark, mark_origin = _choose_decimal(pf, template, decimal)
+
+    def result(status: Status, **extra: Any) -> ConversionResult:
+        extra.setdefault("warnings", pf.warnings)
+        return ConversionResult(
+            status=status,
+            file_id=file_id,
+            template_id=template.id,
+            template_version=template.version,
+            decimal=mark,
+            decimal_origin=mark_origin,
+            **extra,
+        )
+
+    tables = template.signature.tables
+    selected = select_blocks(pf, tables)
+    observed = signature_of(pf, tables)
+    if observed is None:
+        if pf.blocks:
+            names = ", ".join(b.id for b in pf.blocks)
+            reasons = [Problem(f"no table named {tables!r}* in this file (found: {names})")]
+        else:
+            reasons = [Problem(w) for w in pf.warnings] or [Problem("no data table found")]
+        return result(Status.UNSUPPORTED, problems=tuple(reasons))
+
+    drift = compare_signature(template, observed)
+    if drift:
+        return result(
+            Status.NEEDS_REVIEW,
+            drift=tuple(drift),
+            problems=tuple(Problem(f"template does not fit: {d.describe()}") for d in drift),
+        )
+
+    spec = PROFILES[template.profile]
+    reports = tuple(
+        FieldReport(f.target, f.source, q, f.unit, factor(q, f.unit))
+        for f in template.fields
+        for q in (spec[f.target][0],)
+    )
+
+    # Lines the reader could not use are never dropped silently.
+    problems: list[Problem] = [
+        Problem(ln.reason or "unreadable line", line=ln.number)
+        for ln in pf.lines
+        if ln.kind is LineKind.ISSUE
+    ]
+
+    first = selected[0]
+    for block in selected[1:]:
+        if block.columns != first.columns or block.units != first.units:
+            problems.append(
+                Problem(
+                    f"table {block.id} has different columns or units than {first.id}",
+                    line=block.header_line,
+                )
+            )
+    for block in selected:
+        if block.declared_rows is not None and block.declared_rows != len(block.rows):
+            problems.append(
+                Problem(
+                    f"table {block.id} declares {block.declared_rows} rows "
+                    f"but {len(block.rows)} were read (truncated file?)",
+                    line=block.header_line,
+                )
+            )
+    warnings = list(pf.warnings)
+    selected_ids = {id(b) for b in selected}
+    skipped = [b.id for b in pf.blocks if id(b) not in selected_ids]
+    if skipped:
+        warnings.append(f"tables not converted (not selected by template): {', '.join(skipped)}")
+
+    points: list[Point] = []
+    aux_columns: tuple[str, ...] = ()
+    missing = 0
+    for block in selected:
+        block_points, aux_columns, block_missing = _convert_block(block, reports, mark, problems)
+        points += block_points
+        missing += block_missing
+
+    conditions, conflicts, value_problems = _resolve_values(pf, template, user_values)
+    problems += value_problems
+
+    return result(
+        Status.NEEDS_REVIEW if problems else Status.CONVERTED,
+        fields=reports,
+        points=tuple(points),
+        aux_columns=aux_columns,
+        conditions=conditions,
+        conflicts=conflicts,
+        problems=tuple(problems),
+        missing_cells=missing,
+        warnings=tuple(warnings),
+    )
+
+
+# --------------------------------------------------------------------------- output
+
+
+def _format(value: Decimal | None) -> str:
+    return "" if value is None else str(value)
+
+
+def output_columns(result: ConversionResult) -> list[str]:
+    return list(EC_COLUMNS) + [AUX_PREFIX + c for c in result.aux_columns]
+
+
+def iter_rows(result: ConversionResult) -> Iterable[list[str]]:
+    for p in result.points:
+        yield [
+            result.measurement_id(p.block_id),
+            result.file_id,
+            str(p.source_line),
+            p.block_id,
+            str(p.seq),
+            _format(p.values.get("time_s")),
+            _format(p.values.get("potential_V")),
+            _format(p.values.get("current_A")),
+            *(p.aux[c] for c in result.aux_columns),
+        ]
+
+
+def write_standard_csv(result: ConversionResult, path: Path) -> None:
+    """Write the standard CSV (UTF-8, ``,``, ``.``, LF). Only for converted files."""
+    if result.status is not Status.CONVERTED:
+        raise ValueError(f"refusing to write a standard CSV for a {result.status.value} file")
+    with path.open("x", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, lineterminator="\n")
+        writer.writerow(output_columns(result))
+        writer.writerows(iter_rows(result))

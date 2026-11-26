@@ -1,0 +1,24 @@
+{
+  "labcsv_template": 1,
+  "id": "ec-tab-unitrow-s-V-uA",
+  "version": 1,
+  "profile": "electrochemistry",
+  "signature": {
+    "delimiter": "\t",
+    "decimal": ".",
+    "header": ["t", "E", "I"],
+    "unit_row": ["s", "V", "uA"],
+    "blocks": "single"
+  },
+  "data_start": "after_header",
+  "fields": {
+    "time_s": {"source": "t", "unit": "s"},
+    "potential_V": {"source": "E", "unit": "V"},
+    "current_A": {"source": "I", "unit": "uA"}
+  },
+  "conditions": {
+    "reference_electrode": {"value": "unknown", "origin": "template"},
+    "current_sign_convention": {"value": "anodic_positive", "origin": "template"}
+  },
+  "per_file_required": []
+}

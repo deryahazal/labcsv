@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use LabCSV, please cite it as below."
+title: "LabCSV"
+type: software
+authors:
+  - name: "LabCSV contributors"
+license: MIT
+version: "0.1.0.dev0"

@@ -1,0 +1,23 @@
+The .dta files in this folder are copied byte-for-byte from the
+gamry-parser project.
+
+Source:  https://github.com/bcliang/gamry-parser
+Commit:  f7e4cca9a56b6a1ce6e1a6f1b8a45467d3a0aee8
+Path:    tests/data/
+License: MIT, see LICENSE.gamry-parser in this folder
+
+SHA-256 (as downloaded on 2026-11-26):
+a93e7ac86493dcb78f327813b331feea58b0ac28bbd06cb012fb5d1cc3b6a90b  chronoa_data.dta
+83b57d6aa72f3a6e2001911bab1b872761a67c4b39ce489d7d665b1d9a194133  chronoa_de_data.dta
+de01e796e837ffa06398922a06c6347c32fb54eba133ca356933710ce0e45d93  cv_data.dta
+
+Notes on the content (checked by hand):
+- chronoa_data.dta and chronoa_de_data.dta declare "CURVE TABLE 5258" but
+  contain only 10 data rows: they are shortened test excerpts.
+- The two chronoa files differ on line 67 (first data point); in
+  chronoa_de_data.dta every decimal mark is a comma.
+- cv_data.dta has five blocks CURVE1..CURVE5 without a declared row count,
+  10 rows each; the Pt column continues across blocks (0..49).
+- All three files use LF line endings and are plain ASCII.
+
+The files must stay byte-for-byte identical (see .gitattributes).

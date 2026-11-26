@@ -1,0 +1,37 @@
+name: New export format / template
+description: Propose support for an instrument export that LabCSV does not read yet.
+labels: [template]
+body:
+  - type: input
+    id: instrument
+    attributes:
+      label: Instrument, software and version
+      placeholder: e.g. Gamry Interface 1010E, Framework 7.10, CV export
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file
+      description: Attach a sample file with personal data removed (operator, paths, serial numbers) and state its license (e.g. CC-BY-4.0).
+    validations:
+      required: true
+  - type: textarea
+    id: checkpoints
+    attributes:
+      label: Three checked points
+      description: For the first, a middle and an extreme point give the source line number, the raw text and the expected values in SI units. Check them by hand or in the instrument software, not with LabCSV.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: counts
+    attributes:
+      label: Expected row and block counts
+    validations:
+      required: true
+  - type: textarea
+    id: counterexample
+    attributes:
+      label: Counterexample
+      description: A file (or a description of one) that this template must reject, e.g. the same header with a different unit.

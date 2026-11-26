@@ -1,0 +1,32 @@
+name: Bug report
+description: A file was converted wrongly, or LabCSV failed unexpectedly.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the command you ran and the file status (converted / needs_review / unsupported / error).
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Source line(s)
+      description: Paste the raw source line(s) and the value you expected. Remove personal data first.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Provenance record
+      description: Paste the relevant part of the .provenance.json file, if one was written.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: LabCSV version
+      placeholder: labcsv --version
+    validations:
+      required: true

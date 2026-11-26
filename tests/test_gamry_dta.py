@@ -1,0 +1,210 @@
+"""Gamry DTA reader (issues #11, #12) and Demo B.
+
+Expected values are read by hand from the fixture text (see the NOTICE file
+in tests/fixtures/gamry_parser), not from LabCSV output.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from labcsv.convert import ConversionResult, Status, convert_parsed
+from labcsv.lines import LineKind
+from labcsv.readers import ParsedFile, choose_reader, read_file
+from labcsv.readers.gamry_dta import GamryDtaReader
+from labcsv.readers.generic import GenericReader
+from labcsv.template import load_template
+
+ROOT = Path(__file__).resolve().parents[1]
+FIX = ROOT / "tests" / "fixtures" / "gamry_parser"
+TEMPLATES = ROOT / "templates"
+D = Decimal
+
+GAMRY_COLUMNS = ("Pt", "T", "Vf", "Im", "Vu", "Sig", "Ach", "IERange", "Over")
+GAMRY_UNITS = ("#", "s", "V vs. Ref.", "A", "V", "V", "V", "#", "bits")
+
+
+def _convert(name: str, template: str) -> tuple[ParsedFile, ConversionResult]:
+    pf = read_file(FIX / name)
+    return pf, convert_parsed(pf, load_template(TEMPLATES / template), file_id=name)
+
+
+# --------------------------------------------------------------------------- reader
+
+
+@pytest.mark.parametrize("name", ["chronoa_data.dta", "chronoa_de_data.dta", "cv_data.dta"])
+def test_gamry_files_are_recognised(name: str) -> None:
+    assert isinstance(choose_reader(FIX / name), GamryDtaReader)
+
+
+def test_csv_files_go_to_the_generic_reader() -> None:
+    assert isinstance(choose_reader(ROOT / "examples" / "demo_a" / "run2_comma.csv"), GenericReader)
+
+
+def test_chronoa_structure() -> None:
+    pf = read_file(FIX / "chronoa_data.dta")
+    (block,) = pf.blocks
+    assert block.id == "CURVE"
+    assert block.declared_rows == 5258
+    assert len(block.rows) == 10
+    assert (block.header_line, block.unit_line) == (65, 66)
+    assert block.columns == GAMRY_COLUMNS
+    assert block.units == GAMRY_UNITS
+    assert pf.decimal == "."
+    assert pf.delimiter == "\t"
+
+    kinds = {ln.number: ln.kind for ln in pf.lines}
+    assert kinds[1] is LineKind.META  # EXPLAIN
+    assert kinds[7] is LineKind.META  # note text (empty) after NOTES ... 1
+    assert kinds[64] is LineKind.HEADER  # CURVE TABLE 5258
+    assert kinds[67] is LineKind.DATA
+    counts = pf.counts()
+    assert (counts.total, counts.header, counts.data, counts.issue) == (76, 3, 10, 0)
+    assert counts.is_complete()
+
+
+def test_chronoa_metadata_keeps_source_lines() -> None:
+    pf = read_file(FIX / "chronoa_data.dta")
+    assert (pf.meta["TAG"].value, pf.meta["TAG"].line) == ("CHRONOA", 2)
+    assert (pf.meta["DATE"].value, pf.meta["DATE"].line) == ("3/10/2019", 4)
+    assert pf.meta["PSTATSERIALNO"].value == "00000"
+
+
+def test_comma_export_is_detected() -> None:
+    assert read_file(FIX / "chronoa_de_data.dta").decimal == ","
+
+
+def test_cv_has_five_tables_with_continuing_pt() -> None:
+    pf = read_file(FIX / "cv_data.dta")
+    assert [b.id for b in pf.blocks] == ["CURVE1", "CURVE2", "CURVE3", "CURVE4", "CURVE5"]
+    assert all(b.declared_rows is None and len(b.rows) == 10 for b in pf.blocks)
+    assert [b.header_line for b in pf.blocks] == [21, 34, 47, 60, 73]
+    pts = [r.cells[0] for b in pf.blocks for r in b.rows]
+    assert pts == [str(k) for k in range(50)]
+    assert pf.meta["TAG"].value == "CV"
+    assert pf.lines[6].kind is LineKind.META  # "<TAB>test-notes-data" note line
+    assert pf.counts().issue == 0
+
+
+def test_wrong_width_row_and_stray_indented_line(tmp_path: Path) -> None:
+    text = (
+        "EXPLAIN\nTAG\tCV\n\tstray\nCURVE\tTABLE\n\tPt\tT\tIm\n\t#\ts\tA\n"
+        "\t0\t0\t1E-3\n\t1\t0.1\n\t2\t0.2\t3E-3\n"
+    )
+    p = tmp_path / "x.DTA"
+    p.write_bytes(text.encode())
+    pf = read_file(p)
+    issues = {ln.number: ln.reason for ln in pf.lines if ln.kind is LineKind.ISSUE}
+    assert issues == {3: "indented line outside a table", 8: "expected 3 fields, found 2"}
+    assert [r.line for r in pf.blocks[0].rows] == [7, 9]
+
+
+def test_table_without_unit_row(tmp_path: Path) -> None:
+    p = tmp_path / "x.DTA"
+    p.write_bytes(b"EXPLAIN\nCURVE\tTABLE\n\tT\tIm\n\t0\t1E-3\n\t1\t2E-3\n")
+    (block,) = read_file(p).blocks
+    assert block.units is None
+    assert [r.line for r in block.rows] == [4, 5]
+
+
+def test_cp1252_crlf_file(tmp_path: Path) -> None:
+    text = "EXPLAIN\r\nNOTES\tNOTES\t1\t&Notes\r\n5 " + chr(0xB5) + "m Pt\r\nCURVE\tTABLE\r\n"
+    text += "\tT\tIm\r\n\ts\tA\r\n\t0\t1,5E-003\r\n"
+    p = tmp_path / "x.DTA"
+    p.write_bytes(text.encode("cp1252"))
+    pf = read_file(p)
+    assert (pf.encoding, pf.line_ending, pf.decimal) == ("cp1252", "CRLF", ",")
+    assert pf.lines[2].kind is LineKind.META
+    assert pf.blocks[0].rows[0].cells == ("0", "1,5E-003")
+
+
+# --------------------------------------------------------------------------- Demo B
+
+
+def test_demo_b_line_67_differs_line_68_matches() -> None:
+    """The plan's Demo B, values read from the fixture text by hand."""
+    _, dot = _convert("chronoa_data.dta", "gamry-dta-chronoa.v1.json")
+    _, de = _convert("chronoa_de_data.dta", "gamry-dta-chronoa.v1.json")
+    by_line_dot = {p.source_line: p.values for p in dot.points}
+    by_line_de = {p.source_line: p.values for p in de.points}
+
+    # line 67: the two exports differ on purpose
+    assert by_line_dot[67]["current_A"] == D("-2.34197E-8")
+    assert by_line_de[67]["current_A"] == D("-2.00000E-8")
+    assert by_line_dot[67]["potential_V"] == D("-5.40000E-4")
+    assert by_line_de[67]["potential_V"] == D("-5.00000E-4")
+
+    # line 68: identical, 30 s
+    for values in (by_line_dot[68], by_line_de[68]):
+        assert values["time_s"] == D(30)
+        assert values["current_A"] == D("1.40441E-8")
+        assert values["potential_V"] == D("4.99669E-1")
+
+    # every other line is identical between the two exports
+    assert {k: v for k, v in by_line_dot.items() if k != 67} == {
+        k: v for k, v in by_line_de.items() if k != 67
+    }
+    assert (dot.decimal_origin, de.decimal_origin) == ("file", "file")
+
+
+def test_demo_b_truncation_is_caught() -> None:
+    """CURVE TABLE declares 5258 rows; the test excerpt has 10."""
+    for name in ("chronoa_data.dta", "chronoa_de_data.dta"):
+        _, r = _convert(name, "gamry-dta-chronoa.v1.json")
+        assert r.status is Status.NEEDS_REVIEW
+        reasons = [p.reason for p in r.problems]
+        assert reasons == ["table CURVE declares 5258 rows but 10 were read (truncated file?)"]
+
+
+def test_cv_converts_all_cycles_in_source_order() -> None:
+    _, r = _convert("cv_data.dta", "gamry-dta-cv.v1.json")
+    assert r.status is Status.CONVERTED
+    points = r.points
+    assert len(points) == 50
+    assert [p.block_id for p in points[::10]] == ["CURVE1", "CURVE2", "CURVE3", "CURVE4", "CURVE5"]
+    assert [p.seq for p in points[:3]] == [0, 1, 2]
+    assert points[10].seq == 0  # seq restarts in each table
+    assert points[0].source_line == 23
+    assert points[0].values == {
+        "time_s": D("0.1"),
+        "potential_V": D("0.49"),
+        "current_A": D("7.80498E-9"),
+    }
+    assert points[49].values["time_s"] == D("601.1")
+    assert points[0].aux["Pt"] == "0" and points[49].aux["Pt"] == "49"
+    assert r.aux_columns == ("Pt", "Vu", "Sig", "Ach", "IERange", "Over")
+
+
+def test_single_table_template_rejects_multi_table_file() -> None:
+    _, r = _convert("cv_data.dta", "gamry-dta-chronoa.v1.json")
+    assert r.status is Status.NEEDS_REVIEW
+    assert [d.key for d in r.drift] == ["blocks"]
+
+
+def test_unselected_tables_are_reported(tmp_path: Path) -> None:
+    text = (
+        "EXPLAIN\nOCVCURVE\tTABLE\t1\n\tPt\tT\tVf\n\t#\ts\tV vs. Ref.\n\t0\t0\t0.1\n"
+        "CURVE\tTABLE\t1\n"
+        "\tPt\tT\tVf\tIm\tVu\tSig\tAch\tIERange\tOver\n"
+        "\t#\ts\tV vs. Ref.\tA\tV\tV\tV\t#\tbits\n"
+        "\t0\t0\t0.5\t1E-9\t0\t0.5\t0\t6\t...\n"
+    )
+    p = tmp_path / "x.DTA"
+    p.write_bytes(text.encode())
+    r = convert_parsed(
+        read_file(p), load_template(TEMPLATES / "gamry-dta-chronoa.v1.json"), file_id="x"
+    )
+    assert r.status is Status.CONVERTED
+    assert [p.block_id for p in r.points] == ["CURVE"]
+    assert "tables not converted (not selected by template): OCVCURVE" in r.warnings
+
+
+def test_no_selected_table_is_unsupported(tmp_path: Path) -> None:
+    p = tmp_path / "x.DTA"
+    p.write_bytes(b"EXPLAIN\nOCVCURVE\tTABLE\n\tT\tVf\n\ts\tV\n\t0\t0.1\n")
+    r = convert_parsed(read_file(p), load_template(TEMPLATES / "gamry-dta-cv.v1.json"), file_id="x")
+    assert r.status is Status.UNSUPPORTED
+    assert "no table named 'CURVE'" in r.problems[0].reason

@@ -1,0 +1,382 @@
+"""Detect encoding, line endings, delimiter, decimal mark, header and unit rows.
+
+Issue #6. Detection is conservative: when the file alone does not decide a
+setting, the result is ``None`` plus a human-readable entry in
+``ambiguities``. Nothing is guessed silently.
+
+Line numbers in public results are 1-based, as in a text editor.
+"""
+
+from __future__ import annotations
+
+import codecs
+import csv
+import re
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from labcsv.numbers import AmbiguousNumber, DecimalMark, NumberParseError, parse_number
+
+DELIMITERS: tuple[str, ...] = (",", ";", "\t")
+DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
+
+_NEWLINE = re.compile(r"\r\n|\r|\n")
+_ENDING_NAMES = {"\r\n": "CRLF", "\n": "LF", "\r": "CR"}
+_NUL = bytes([0])
+
+# Heuristic for telling a unit row ("s;V;mA") from a header row ("t/ms;E/mV;I/mA").
+_MICRO = chr(0xB5) + chr(0x3BC)  # MICRO SIGN, GREEK SMALL LETTER MU
+_OHM = chr(0x3A9) + chr(0x2126)  # GREEK CAPITAL OMEGA, OHM SIGN
+_DEG = chr(0xB0)
+_UNIT_TOKEN = re.compile(
+    r"[\[(]?\s*(?:"
+    rf"[pnu{_MICRO}mkM]?(?:s|V|A|Hz|W|C|F|K|g|L|ohm|[{_OHM}])"
+    rf"|nm|min|h|%|{_DEG}C|a\.u\.|au|AU|Abs|#|bits?"
+    r"|V\s+vs\.?\s*\S+"
+    r")\s*[\])]?",
+)
+
+
+# --------------------------------------------------------------------------- decoding
+
+
+@dataclass(frozen=True)
+class Decoded:
+    text: str
+    encoding: str
+    has_bom: bool
+    warnings: tuple[str, ...] = ()
+
+
+_BOMS: tuple[tuple[bytes, str], ...] = (
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
+def decode_bytes(data: bytes) -> Decoded:
+    """Decode with BOM, then UTF-8, then cp1252, then latin-1. Fallbacks are warned."""
+    for bom, encoding in _BOMS:
+        if data.startswith(bom):
+            body = data[len(bom) :]
+            try:
+                return Decoded(body.decode(encoding), encoding, True)
+            except UnicodeDecodeError:
+                return Decoded(
+                    body.decode(encoding, errors="replace"),
+                    encoding,
+                    True,
+                    (f"invalid {encoding} bytes after the BOM were replaced",),
+                )
+
+    warnings: list[str] = []
+    if _NUL in data:
+        warnings.append("contains NUL bytes: binary file or UTF-16 without BOM?")
+    try:
+        return Decoded(data.decode("utf-8"), "utf-8", False, tuple(warnings))
+    except UnicodeDecodeError:
+        pass
+    try:
+        text = data.decode("cp1252")
+        warnings.append("not valid UTF-8; decoded as cp1252")
+        return Decoded(text, "cp1252", False, tuple(warnings))
+    except UnicodeDecodeError:
+        warnings.append("not valid UTF-8 or cp1252; decoded as latin-1")
+        return Decoded(data.decode("latin-1"), "latin-1", False, tuple(warnings))
+
+
+def split_lines(text: str) -> tuple[list[str], str]:
+    """Split on CRLF, CR or LF only, keeping exact line text.
+
+    Returns the lines and the line-ending style: ``LF``, ``CRLF``, ``CR``,
+    ``mixed`` or ``none``. A final line terminator does not start a new line.
+    """
+    if not text:
+        return [], "none"
+    endings = set(_NEWLINE.findall(text))
+    lines = _NEWLINE.split(text)
+    if lines[-1] == "" and endings:
+        lines.pop()
+    if not endings:
+        style = "none"
+    elif len(endings) == 1:
+        style = _ENDING_NAMES[next(iter(endings))]
+    else:
+        style = "mixed"
+    return lines, style
+
+
+# --------------------------------------------------------------------------- rows and cells
+
+
+def split_row(line: str, delimiter: str) -> tuple[str, ...] | None:
+    """Split one line with CSV quoting rules; ``None`` if the quoting is broken."""
+    try:
+        rows = list(csv.reader([line], delimiter=delimiter, quotechar='"', strict=True))
+    except csv.Error:
+        return None
+    if len(rows) != 1:
+        return None
+    return tuple(rows[0])
+
+
+def is_numeric_cell(cell: str) -> bool:
+    """True if the cell is a number under at least one decimal-mark reading."""
+    try:
+        parse_number(cell)
+    except AmbiguousNumber:
+        return True
+    except NumberParseError:
+        return False
+    return True
+
+
+def _numeric_share(row: Sequence[str]) -> tuple[int, int]:
+    nonempty = [c for c in row if c.strip()]
+    return sum(is_numeric_cell(c) for c in nonempty), len(nonempty)
+
+
+def is_numeric_row(row: Sequence[str]) -> bool:
+    """At least one numeric cell, and at least half of the non-empty cells numeric."""
+    numeric, nonempty = _numeric_share(row)
+    return numeric > 0 and 2 * numeric >= nonempty
+
+
+def looks_like_unit_row(row: Sequence[str]) -> bool:
+    cells = [c.strip() for c in row if c.strip()]
+    return bool(cells) and all(_UNIT_TOKEN.fullmatch(c) for c in cells)
+
+
+# --------------------------------------------------------------------------- delimiter
+
+_SAMPLE_LINES = 2000
+
+
+@dataclass(frozen=True)
+class _DelimiterScore:
+    delimiter: str
+    n_fields: int
+    support: int  # numeric rows that have n_fields fields
+    numeric_fraction: float  # mean share of numeric cells in those rows
+
+    @property
+    def key(self) -> tuple[int, float, int]:
+        return (self.support, round(self.numeric_fraction, 9), self.n_fields)
+
+
+def _score(lines: Sequence[str], delimiter: str) -> _DelimiterScore | None:
+    numeric_rows: list[tuple[str, ...]] = []
+    for line in lines[:_SAMPLE_LINES]:
+        if not line.strip():
+            continue
+        row = split_row(line, delimiter)
+        if row is not None and is_numeric_row(row):
+            numeric_rows.append(row)
+    if not numeric_rows:
+        return None
+    n_fields, support = max(Counter(len(r) for r in numeric_rows).items(), key=lambda kv: kv[::-1])
+    if n_fields < 2:
+        return None
+    shares = [_numeric_share(r) for r in numeric_rows if len(r) == n_fields]
+    fraction = sum(n / max(total, 1) for n, total in shares) / len(shares)
+    return _DelimiterScore(delimiter, n_fields, support, fraction)
+
+
+def detect_delimiter(lines: Sequence[str]) -> tuple[str | None, int | None, list[str]]:
+    """Return ``(delimiter, n_fields, ambiguities)``."""
+    scores = [s for d in DELIMITERS if (s := _score(lines, d)) is not None]
+    if not scores:
+        return None, None, ["no delimited numeric table found"]
+    scores.sort(key=lambda s: s.key, reverse=True)
+    if len(scores) > 1 and scores[0].key == scores[1].key:
+        a, b = (DELIMITER_NAMES[s.delimiter] for s in scores[:2])
+        return None, None, [f"delimiter: {a} and {b} fit the data equally well"]
+    return scores[0].delimiter, scores[0].n_fields, []
+
+
+# --------------------------------------------------------------------------- layout
+
+
+@dataclass(frozen=True)
+class Layout:
+    """0-based line indexes of the table parts."""
+
+    header: int | None
+    unit: int | None
+    data_start: int | None
+
+
+def _previous_nonblank(lines: Sequence[str], index: int) -> int | None:
+    for j in range(index - 1, -1, -1):
+        if lines[j].strip():
+            return j
+    return None
+
+
+def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout:
+    """Find the first data row, then the header (and optional unit row) above it."""
+    data_start = None
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        row = split_row(line, delimiter)
+        if row is not None and len(row) == n_fields and is_numeric_row(row):
+            data_start = i
+            break
+    if data_start is None:
+        return Layout(None, None, None)
+
+    def table_text_row(index: int | None) -> tuple[str, ...] | None:
+        if index is None:
+            return None
+        row = split_row(lines[index], delimiter)
+        if row is None or len(row) != n_fields or is_numeric_row(row):
+            return None
+        return row
+
+    above = _previous_nonblank(lines, data_start)
+    row = table_text_row(above)
+    if row is None:
+        return Layout(None, None, data_start)
+    if looks_like_unit_row(row):
+        above2 = _previous_nonblank(lines, above)  # type: ignore[arg-type]
+        if table_text_row(above2) is not None:
+            return Layout(above2, above, data_start)
+    return Layout(above, None, data_start)
+
+
+# --------------------------------------------------------------------------- decimal mark
+
+
+def _parses(cell: str, mark: DecimalMark) -> bool:
+    try:
+        parse_number(cell, mark)
+    except NumberParseError:
+        return False
+    return True
+
+
+def _unambiguous(cell: str) -> bool:
+    try:
+        parse_number(cell)
+    except NumberParseError:
+        return False
+    return True
+
+
+def detect_decimal(rows: Sequence[Sequence[str]]) -> tuple[DecimalMark | None, list[str]]:
+    """Decide the decimal mark from the numeric columns of the data rows.
+
+    Returns ``(None, [])`` when no value contains a mark (integers only) and
+    ``(None, [reason])`` when the data does not decide it.
+    """
+    if not rows:
+        return None, []
+    width = max(len(r) for r in rows)
+    cells: list[str] = []
+    for col in range(width):
+        column = [r[col] for r in rows if col < len(r) and r[col].strip()]
+        if column and 2 * sum(is_numeric_cell(c) for c in column) >= len(column):
+            cells.extend(column)
+
+    marked = [c for c in cells if "." in c or "," in c]
+    if not marked:
+        return None, []
+    fitting: list[DecimalMark] = [m for m in (".", ",") if all(_parses(c, m) for c in cells)]
+    if not fitting:
+        return None, ["decimal mark: values do not parse with a single decimal mark"]
+    mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark
+    if not any(_unambiguous(c) for c in marked):
+        example = marked[0].strip()
+        return None, [
+            f"decimal mark: every value with a separator (e.g. {example!r}) could also "
+            f"use {mark!r} as a thousands separator"
+        ]
+    return mark, []
+
+
+# --------------------------------------------------------------------------- whole file
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """Everything detected about one file; indexes are 0-based."""
+
+    decoded: Decoded
+    lines: tuple[str, ...]
+    line_ending: str
+    delimiter: str | None
+    n_fields: int | None
+    layout: Layout
+    decimal: DecimalMark | None
+    ambiguities: tuple[str, ...]
+
+
+def analyse(data: bytes) -> Analysis:
+    decoded = decode_bytes(data)
+    lines, ending = split_lines(decoded.text)
+    ambiguities: list[str] = []
+    delimiter, n_fields, amb = detect_delimiter(lines)
+    ambiguities += amb
+    layout = Layout(None, None, None)
+    decimal: DecimalMark | None = None
+    if delimiter is not None and n_fields is not None:
+        layout = detect_layout(lines, delimiter, n_fields)
+        if layout.data_start is not None:
+            data_rows = [
+                row
+                for line in lines[layout.data_start :]
+                if line.strip()
+                and (row := split_row(line, delimiter)) is not None
+                and len(row) == n_fields
+            ]
+            decimal, amb = detect_decimal(data_rows)
+            ambiguities += amb
+    return Analysis(
+        decoded, tuple(lines), ending, delimiter, n_fields, layout, decimal, tuple(ambiguities)
+    )
+
+
+@dataclass(frozen=True)
+class SniffResult:
+    """Public summary of :func:`analyse`; line numbers are 1-based."""
+
+    encoding: str
+    has_bom: bool
+    line_ending: str
+    delimiter: str | None
+    decimal: DecimalMark | None
+    n_fields: int | None
+    header_line: int | None
+    unit_line: int | None
+    data_start_line: int | None
+    ambiguities: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
+def _one_based(index: int | None) -> int | None:
+    return None if index is None else index + 1
+
+
+def summarize(a: Analysis) -> SniffResult:
+    return SniffResult(
+        encoding=a.decoded.encoding,
+        has_bom=a.decoded.has_bom,
+        line_ending=a.line_ending,
+        delimiter=a.delimiter,
+        decimal=a.decimal,
+        n_fields=a.n_fields,
+        header_line=_one_based(a.layout.header),
+        unit_line=_one_based(a.layout.unit),
+        data_start_line=_one_based(a.layout.data_start),
+        ambiguities=a.ambiguities,
+        warnings=a.decoded.warnings,
+    )
+
+
+def sniff(path: Path) -> SniffResult:
+    """Inspect a text export without converting it."""
+    return summarize(analyse(path.read_bytes()))

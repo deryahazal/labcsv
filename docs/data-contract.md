@@ -1,0 +1,138 @@
+# Data contract (v0.1)
+
+This document is the reference for LabCSV's output. Changes to it are
+breaking changes and must be noted in `CHANGELOG.md`.
+
+## Standard output CSV: electrochemistry profile
+
+| Column | Type | Meaning |
+|---|---|---|
+| `measurement_id` | str | Stable id for file + block |
+| `file_id` | str | First 12 hex characters of the source file's SHA-256 |
+| `source_line` | int | 1-based line number in the source file |
+| `block_id` | str | Gamry: `CURVE`, `CURVE2`, …; generic tables: `0` |
+| `seq` | int | Point order inside the block. **Source order is never changed.** |
+| `time_s` | float | Elapsed time in seconds |
+| `potential_V` | float | Measured potential in volts (Gamry: `Vf`), against the recorded reference. Unit conversion never changes the reference. |
+| `current_A` | float | Measured current in amperes (Gamry: `Im`) |
+| `aux__<source name>` | str/float | Auxiliary channels, kept with their source name and source unit |
+
+Output CSV always uses `,` as delimiter, `.` as decimal mark, UTF-8 without BOM
+and `\n` line endings.
+
+Values are written exactly as computed (`Decimal`), e.g. `0.500` or
+`-2.34197E-8`; any CSV reader parses both forms. An empty source cell is
+written as an empty field and counted in the provenance record
+(`missing_cells`); it is never turned into `0`. Declared missing-value codes
+(e.g. `NaN`, `-999`) are not supported in v0.1: such a cell is not a number
+and makes the file `needs_review`.
+
+Auxiliary (`aux__`) columns keep the **raw source text**, including the source
+decimal mark and unit.
+
+## File states
+
+| State | Meaning | Output CSV written? |
+|---|---|---|
+| `converted` | No problem of any kind | yes |
+| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, fewer rows than declared, missing per-file value, conflicting metadata | no |
+| `unsupported` | No table, or no table selected by the template | no |
+| `error` | Unexpected exception (a bug: please open an issue) | no |
+
+A provenance record and a summary row are written for every state. One file's
+problem never stops the others.
+
+## Output folder
+
+`labcsv convert PATH --template T --out DIR` requires `DIR` to be new or
+empty. For each source `a/run1.DTA` it writes `a/run1.csv` (only if
+`converted`) and `a/run1.provenance.json`, plus one `summary.csv`. Two sources
+that would get the same output name (`run.csv` and `run.DTA`) both keep their
+full name (`run.csv.csv`, `run.DTA.csv`). Hidden files and the output folder
+itself are skipped. Outputs are written to `DIR/.staging/` and moved into place
+when complete.
+
+## Provenance record (`<file>.provenance.json`)
+
+```json
+{
+  "labcsv_version": "0.1.0",
+  "status": "converted",
+  "reader": "generic",
+  "template": {"id": "ec-semicolon-ms-mV-mA", "version": 1},
+  "source": {
+    "path_relative": "a/run.csv", "sha256": "...", "file_id": "2296d04995ba",
+    "encoding": "utf-8", "has_bom": false, "line_ending": "LF",
+    "delimiter": ";", "decimal_detected": ","
+  },
+  "output": {"path_relative": "a/run.csv", "sha256": "..."},
+  "decimal_used": {"mark": ",", "origin": "template"},
+  "fields": {
+    "current_A": {"source_column": "I/mA", "quantity": "current", "from_unit": "mA", "factor": "0.001"}
+  },
+  "aux_columns": [],
+  "conditions": {"reference_electrode": {"value": "unknown", "origin": "template"}},
+  "conflicts": {},
+  "metadata": {"Sample": {"value": "S12", "line": 1}},
+  "redacted": false,
+  "lines": {"total": 4, "header": 1, "meta": 0, "blank": 0, "data": 3, "issue": 0},
+  "tables": [{"id": "0", "selected": true, "header_line": 1, "unit_line": null,
+              "declared_rows": null, "read_rows": 3}],
+  "points": 3,
+  "missing_cells": 0,
+  "drift": [],
+  "problems": [],
+  "warnings": [],
+  "ambiguities": [],
+  "created_utc": "2027-01-05T10:00:00Z"
+}
+```
+
+- `origin` is always one of `file`, `template`, `user`.
+- Factors are written as exact decimal strings.
+- With the same input and settings, every field except `created_utc` is
+  identical between runs (tested byte for byte).
+- `lines` adds up: `total = header + meta + blank + data + issue`.
+- `output` is `null` unless the file was `converted`.
+- `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
+  OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
+  path; the line number stays. `source.path_relative` is always relative to
+  the input folder.
+- A file that raised an unexpected exception gets a minimal record with
+  `status: "error"` and the exception text.
+
+## Conditions and per-file values
+
+A condition (e.g. `reference_electrode`) can come from the template, from the
+file's metadata (same key) or from the user (`--set key=value`). The recorded
+value follows user > file > template, but a file value that differs from a
+template or user value is a **conflict**: all values are recorded and the file
+is `needs_review`. Names listed in `per_file_required` must come from the file
+or the user; otherwise the file is `needs_review`.
+
+The decimal mark used for conversion comes from the user (`--decimal`), else
+the template, else the file; its origin is recorded.
+
+## Format detection (generic reader)
+
+| Setting | Rule | When undecided |
+|---|---|---|
+| Encoding | UTF-8/UTF-16 BOM → UTF-8 → cp1252 → latin-1 | fallbacks are warnings |
+| Line endings | split only on CRLF, CR, LF | `mixed` is a warning |
+| Delimiter | `,` `;` or tab, CSV quoting; the candidate with the most numeric rows of equal width wins, then the higher share of numeric cells | tie → ambiguity |
+| Data start | first numeric row with the table width | no table → `unsupported` |
+| Header / unit row | the text row above the data; if it looks like units and another text row of the same width is above it, that one is the header | no header → columns `column_1…`, warning |
+| Decimal mark | the only mark under which every numeric cell parses; at least one value must be unambiguous | ambiguity |
+
+Line accounting for the generic reader: lines above the header are `meta` or
+`blank`; header and unit rows are `header`; from the first data row on, a line
+is `data` (table width), `blank`, or `issue` with a reason (wrong field count,
+unbalanced quotes). Lines are never dropped.
+
+## Number parsing
+
+- Negative sign: `-` (U+002D) and `−` (U+2212).
+- Scientific notation is accepted with either decimal mark (`1,5E-004`).
+- Thousands separators are never removed without an explicit decision.
+- A value whose meaning depends on the decimal mark (`1,234`) needs a
+  profile, template or user decision; otherwise the file is `needs_review`.

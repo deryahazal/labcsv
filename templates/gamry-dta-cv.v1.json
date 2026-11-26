@@ -1,0 +1,22 @@
+{
+  "labcsv_template": 1,
+  "id": "gamry-dta-cv",
+  "version": 1,
+  "profile": "electrochemistry",
+  "signature": {
+    "delimiter": "\t",
+    "decimal": null,
+    "header": ["Pt", "T", "Vf", "Im", "Vu", "Sig", "Ach", "IERange", "Over"],
+    "unit_row": ["#", "s", "V vs. Ref.", "A", "V", "V", "V", "#", "bits"],
+    "blocks": "multiple",
+    "tables": "CURVE"
+  },
+  "data_start": "after_header",
+  "fields": {
+    "time_s": {"source": "T", "unit": "s"},
+    "potential_V": {"source": "Vf", "unit": "V"},
+    "current_A": {"source": "Im", "unit": "A"}
+  },
+  "conditions": {},
+  "per_file_required": []
+}

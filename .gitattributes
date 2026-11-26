@@ -1,0 +1,4 @@
+# Test fixtures must keep their exact bytes (line endings, encoding).
+tests/fixtures/** -text
+tests/reference/** -text
+examples/** -text

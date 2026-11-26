@@ -1,0 +1,522 @@
+"""Template schema, validation and signature comparison. Issues #9 and #10.
+
+Templates are data only: no expressions, no code, no new units. Loading is
+strict: unknown keys, unknown units and a template that contradicts itself
+(e.g. column ``I/mA`` declared with unit ``A``) are rejected with every
+problem listed. See docs/template-format.md.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from labcsv.numbers import DecimalMark
+from labcsv.readers.base import Block, ParsedFile
+from labcsv.units import UNITS, is_known, normalize_unit, split_reference, unit_from_header
+
+TEMPLATE_FORMAT_VERSION = 1
+
+# profile -> target field -> (quantity, required)
+PROFILES: dict[str, dict[str, tuple[str, bool]]] = {
+    "electrochemistry": {
+        "time_s": ("time", False),
+        "potential_V": ("potential", True),
+        "current_A": ("current", True),
+    },
+}
+
+DELIMITERS = (",", ";", "\t")
+BLOCK_PATTERNS = ("single", "multiple")
+# Case matters in unit names (mV vs MV), so ids may use upper case too.
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_TOP_KEYS = {
+    "labcsv_template",
+    "id",
+    "version",
+    "profile",
+    "signature",
+    "data_start",
+    "fields",
+    "conditions",
+    "per_file_required",
+}
+_SIGNATURE_KEYS = {"delimiter", "decimal", "header", "unit_row", "blocks", "tables"}
+_TABLE_NAME = re.compile(r"[A-Za-z][A-Za-z_]*")
+
+
+class TemplateError(ValueError):
+    """The template is invalid. ``problems`` lists every reason."""
+
+    def __init__(self, problems: list[str], source: str = "template") -> None:
+        super().__init__(f"{source}: " + "; ".join(problems))
+        self.problems = problems
+
+
+@dataclass(frozen=True)
+class Signature:
+    """What a file must look like for the template to apply."""
+
+    delimiter: str
+    decimal: DecimalMark | None
+    header: tuple[str, ...]
+    unit_row: tuple[str | None, ...] | None
+    blocks: str = "single"
+    # Name of the tables to convert in files with several named tables (Gamry
+    # DTA): "CURVE" selects CURVE, CURVE1, CURVE2, ... but not OCVCURVE.
+    # None selects every table.
+    tables: str | None = None
+
+    def units_by_column(self) -> dict[str, str | None] | None:
+        if self.unit_row is None:
+            return None
+        return dict(zip(self.header, self.unit_row, strict=True))
+
+
+@dataclass(frozen=True)
+class FieldMap:
+    target: str  # e.g. "current_A"
+    source: str  # column name in the export, e.g. "I/mA"
+    unit: str  # source unit, canonical spelling, e.g. "mA"
+
+
+@dataclass(frozen=True)
+class Condition:
+    value: str
+    origin: str = "template"
+
+
+@dataclass(frozen=True)
+class Template:
+    id: str
+    version: int
+    profile: str
+    signature: Signature
+    fields: tuple[FieldMap, ...]
+    conditions: Mapping[str, Condition]
+    per_file_required: tuple[str, ...]
+    data_start: str = "after_header"
+
+    @property
+    def filename(self) -> str:
+        return f"{self.id}.v{self.version}.json"
+
+    def field(self, target: str) -> FieldMap | None:
+        return next((f for f in self.fields if f.target == target), None)
+
+
+@dataclass(frozen=True)
+class Drift:
+    """One difference between a template signature and a file."""
+
+    key: str
+    expected: Any
+    found: Any
+
+    def describe(self) -> str:
+        if self.key == "header.missing":
+            return f"columns missing from the file: {self.expected!r}"
+        if self.key == "header.unexpected":
+            return f"columns not in the template: {self.found!r}"
+        return f"{self.key}: template has {self.expected!r}, file has {self.found!r}"
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def _check_keys(obj: Mapping[str, Any], allowed: set[str], where: str, out: list[str]) -> None:
+    for key in sorted(set(obj) - allowed):
+        out.append(f"{where}: unknown key {key!r}")
+
+
+def template_from_dict(data: Any, source: str = "template") -> Template:
+    """Validate a parsed JSON object and build a :class:`Template`."""
+    p: list[str] = []
+    if not isinstance(data, dict):
+        raise TemplateError(["top level must be a JSON object"], source)
+    _check_keys(data, _TOP_KEYS, "template", p)
+    for key in sorted(_TOP_KEYS - {"conditions", "per_file_required", "data_start"} - set(data)):
+        p.append(f"missing key {key!r}")
+    if p:
+        raise TemplateError(p, source)
+
+    if data["labcsv_template"] != TEMPLATE_FORMAT_VERSION:
+        p.append(f"labcsv_template must be {TEMPLATE_FORMAT_VERSION}")
+    tid = data["id"]
+    if not (isinstance(tid, str) and _ID.fullmatch(tid)):
+        p.append("id must be 1-64 letters, digits, '-' or '_', starting with a letter or digit")
+    version = data["version"]
+    if not (isinstance(version, int) and not isinstance(version, bool) and version >= 1):
+        p.append("version must be an integer >= 1")
+    profile = data["profile"]
+    if profile not in PROFILES:
+        p.append(f"unknown profile {profile!r} (known: {', '.join(PROFILES)})")
+    if data.get("data_start", "after_header") != "after_header":
+        p.append("data_start must be 'after_header'")
+
+    signature = _parse_signature(data["signature"], p)
+    fields = _parse_fields(data["fields"], profile, signature, p)
+    conditions = _parse_conditions(data.get("conditions", {}), p)
+    per_file = data.get("per_file_required", [])
+    if not (isinstance(per_file, list) and all(isinstance(x, str) and x for x in per_file)):
+        p.append("per_file_required must be a list of non-empty strings")
+        per_file = []
+    elif len(set(per_file)) != len(per_file):
+        p.append("per_file_required has duplicates")
+
+    if p or signature is None:
+        raise TemplateError(p or ["invalid signature"], source)
+    return Template(
+        id=tid,
+        version=version,
+        profile=profile,
+        signature=signature,
+        fields=fields,
+        conditions=conditions,
+        per_file_required=tuple(per_file),
+    )
+
+
+def _parse_signature(sig: Any, p: list[str]) -> Signature | None:
+    if not isinstance(sig, dict):
+        p.append("signature must be an object")
+        return None
+    _check_keys(sig, _SIGNATURE_KEYS, "signature", p)
+    for key in sorted({"delimiter", "header"} - set(sig)):
+        p.append(f"signature: missing key {key!r}")
+    delimiter = sig.get("delimiter")
+    if delimiter not in DELIMITERS:
+        p.append(f"signature.delimiter must be one of {list(DELIMITERS)}")
+    decimal = sig.get("decimal")
+    if decimal not in (".", ",", None):
+        p.append("signature.decimal must be '.', ',' or null")
+    header = sig.get("header")
+    if not (isinstance(header, list) and header and all(isinstance(h, str) for h in header)):
+        p.append("signature.header must be a non-empty list of strings")
+        return None
+    if len(set(header)) != len(header):
+        p.append("signature.header has duplicate column names")
+    unit_row = sig.get("unit_row")
+    if unit_row is not None:
+        if not (
+            isinstance(unit_row, list)
+            and len(unit_row) == len(header)
+            and all(u is None or isinstance(u, str) for u in unit_row)
+        ):
+            p.append("signature.unit_row must be null or a list of strings/null, one per column")
+            unit_row = None
+    blocks = sig.get("blocks", "single")
+    if blocks not in BLOCK_PATTERNS:
+        p.append(f"signature.blocks must be one of {list(BLOCK_PATTERNS)}")
+    tables = sig.get("tables")
+    if tables is not None and not (isinstance(tables, str) and _TABLE_NAME.fullmatch(tables)):
+        p.append("signature.tables must be null or a table name such as 'CURVE'")
+        tables = None
+    return Signature(
+        delimiter=delimiter if isinstance(delimiter, str) else "",
+        decimal=decimal if decimal in (".", ",") else None,
+        header=tuple(header),
+        unit_row=None if unit_row is None else tuple(unit_row),
+        blocks=blocks if isinstance(blocks, str) else "single",
+        tables=tables,
+    )
+
+
+def _parse_fields(
+    fields: Any, profile: Any, signature: Signature | None, p: list[str]
+) -> tuple[FieldMap, ...]:
+    if not isinstance(fields, dict) or not fields:
+        p.append("fields must be a non-empty object")
+        return ()
+    spec = PROFILES.get(profile) if isinstance(profile, str) else None
+    out: list[FieldMap] = []
+    for target, entry in fields.items():
+        where = f"fields.{target}"
+        if spec is not None and target not in spec:
+            p.append(f"{where}: not a field of profile {profile!r} (known: {', '.join(spec)})")
+            continue
+        if not isinstance(entry, dict) or set(entry) != {"source", "unit"}:
+            p.append(f"{where}: must be an object with exactly 'source' and 'unit'")
+            continue
+        source, unit = entry["source"], entry["unit"]
+        if not (isinstance(source, str) and source and isinstance(unit, str) and unit):
+            p.append(f"{where}: 'source' and 'unit' must be non-empty strings")
+            continue
+        unit = normalize_unit(unit)
+        if spec is not None:
+            quantity = spec[target][0]
+            if not is_known(quantity, unit):
+                p.append(
+                    f"{where}: unknown {quantity} unit {unit!r} "
+                    f"(known: {', '.join(UNITS[quantity])})"
+                )
+        if signature is not None:
+            _check_against_signature(where, source, unit, signature, p)
+        out.append(FieldMap(target, source, unit))
+
+    if spec is not None:
+        for target, (_, required) in spec.items():
+            if required and target not in fields:
+                p.append(f"fields: required field {target!r} is missing")
+    sources = [f.source for f in out]
+    for s in sorted({s for s in sources if sources.count(s) > 1}):
+        p.append(f"fields: column {s!r} is mapped to more than one field")
+    return tuple(out)
+
+
+def _check_against_signature(
+    where: str, source: str, unit: str, signature: Signature, p: list[str]
+) -> None:
+    """A template must not contradict itself about a column's unit."""
+    if source not in signature.header:
+        p.append(f"{where}: source column {source!r} is not in signature.header")
+        return
+    in_header = unit_from_header(source)
+    if in_header is not None and _known_anywhere(in_header) and in_header != unit:
+        p.append(f"{where}: column {source!r} names unit {in_header!r} but unit is {unit!r}")
+    row = signature.units_by_column()
+    if row is not None and row.get(source) is not None:
+        row_unit = normalize_unit(split_reference(row[source] or "")[0])
+        if row_unit != unit:
+            p.append(f"{where}: unit row gives {row[source]!r} for {source!r} but unit is {unit!r}")
+
+
+def _known_anywhere(unit: str) -> bool:
+    return any(unit in table for table in UNITS.values())
+
+
+def _parse_conditions(conditions: Any, p: list[str]) -> dict[str, Condition]:
+    if not isinstance(conditions, dict):
+        p.append("conditions must be an object")
+        return {}
+    out: dict[str, Condition] = {}
+    for name, entry in conditions.items():
+        where = f"conditions.{name}"
+        if not isinstance(entry, dict) or not set(entry) <= {"value", "origin"}:
+            p.append(f"{where}: must be an object with 'value' and optional 'origin'")
+            continue
+        value, origin = entry.get("value"), entry.get("origin", "template")
+        if not isinstance(value, str):
+            p.append(f"{where}: value must be a string")
+            continue
+        if origin != "template":
+            p.append(f"{where}: origin in a template must be 'template'")
+            continue
+        out[name] = Condition(value, origin)
+    return out
+
+
+# --------------------------------------------------------------------------- files
+
+
+def load_template(path: Path) -> Template:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise TemplateError([f"invalid JSON: {exc}"], str(path)) from None
+    template = template_from_dict(data, str(path))
+    if path.name != template.filename:
+        raise TemplateError(
+            [f"file name must be {template.filename!r} (id and version)"], str(path)
+        )
+    return template
+
+
+def template_to_dict(t: Template) -> dict[str, Any]:
+    signature: dict[str, Any] = {
+        "delimiter": t.signature.delimiter,
+        "decimal": t.signature.decimal,
+        "header": list(t.signature.header),
+        "unit_row": None if t.signature.unit_row is None else list(t.signature.unit_row),
+        "blocks": t.signature.blocks,
+    }
+    if t.signature.tables is not None:
+        signature["tables"] = t.signature.tables
+    return {
+        "labcsv_template": TEMPLATE_FORMAT_VERSION,
+        "id": t.id,
+        "version": t.version,
+        "profile": t.profile,
+        "signature": signature,
+        "data_start": t.data_start,
+        "fields": {f.target: {"source": f.source, "unit": f.unit} for f in t.fields},
+        "conditions": {k: {"value": c.value, "origin": c.origin} for k, c in t.conditions.items()},
+        "per_file_required": list(t.per_file_required),
+    }
+
+
+def save_template(t: Template, folder: Path) -> Path:
+    """Write ``<id>.v<version>.json``; never overwrite an existing version."""
+    path = folder / t.filename
+    text = json.dumps(template_to_dict(t), indent=2, ensure_ascii=False) + "\n"
+    with path.open("x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    return path
+
+
+# --------------------------------------------------------------------------- drift
+
+
+def select_blocks(pf: ParsedFile, tables: str | None) -> tuple[Block, ...]:
+    """Blocks named ``tables`` or ``tables`` + digits; all blocks if ``tables`` is None."""
+    if tables is None:
+        return pf.blocks
+    pattern = re.compile(re.escape(tables) + r"\d*")
+    return tuple(b for b in pf.blocks if pattern.fullmatch(b.id))
+
+
+def signature_of(pf: ParsedFile, tables: str | None = None) -> Signature | None:
+    """The signature a parsed file presents; ``None`` if it has no selected table.
+
+    Header and units come from the first selected block; ``labcsv.convert``
+    checks that the other selected blocks agree with it.
+    """
+    blocks = select_blocks(pf, tables)
+    if not blocks:
+        return None
+    first = blocks[0]
+    return Signature(
+        delimiter=pf.delimiter,
+        decimal=pf.decimal,
+        header=first.columns,
+        unit_row=first.units,
+        blocks="single" if len(blocks) == 1 else "multiple",
+        tables=tables,
+    )
+
+
+def compare_signature(template: Template, observed: Signature) -> list[Drift]:
+    """Every difference that makes the template unsafe for this file.
+
+    Column order alone is not drift. A file whose decimal mark could not be
+    decided is not drift either: deciding it is the template's job.
+    """
+    expected = template.signature
+    drift: list[Drift] = []
+    if observed.delimiter != expected.delimiter:
+        drift.append(Drift("delimiter", expected.delimiter, observed.delimiter))
+    if (
+        expected.decimal is not None
+        and observed.decimal is not None
+        and observed.decimal != expected.decimal
+    ):
+        drift.append(Drift("decimal", expected.decimal, observed.decimal))
+
+    exp_cols, obs_cols = set(expected.header), set(observed.header)
+    missing = [c for c in expected.header if c not in obs_cols]
+    extra = [c for c in observed.header if c not in exp_cols]
+    if missing:
+        drift.append(Drift("header.missing", missing, []))
+    if extra:
+        drift.append(Drift("header.unexpected", [], extra))
+
+    exp_units, obs_units = expected.units_by_column(), observed.units_by_column()
+    if (exp_units is None) != (obs_units is None):
+        drift.append(
+            Drift(
+                "unit_row",
+                "present" if exp_units else "absent",
+                "present" if obs_units else "absent",
+            )
+        )
+    elif exp_units is not None and obs_units is not None:
+        for col in expected.header:
+            if col in obs_units and _unit_key(exp_units[col]) != _unit_key(obs_units[col]):
+                drift.append(Drift(f"unit_row.{col}", exp_units[col], obs_units[col]))
+
+    if observed.blocks != expected.blocks:
+        drift.append(Drift("blocks", expected.blocks, observed.blocks))
+    return drift
+
+
+def _unit_key(unit: str | None) -> str | None:
+    return None if unit is None else normalize_unit(unit)
+
+
+# --------------------------------------------------------------------------- creation
+
+# Column names that Gamry Framework uses for the measured quantities.
+GAMRY_DEFAULT_MAP = {"time_s": "T", "potential_V": "Vf", "current_A": "Im"}
+_FILENAME = re.compile(r"(?P<id>.+)\.v(?P<version>[0-9]+)\.json")
+
+
+def parse_template_filename(name: str) -> tuple[str, int]:
+    """``ec-x.v1.json`` -> ``("ec-x", 1)``."""
+    m = _FILENAME.fullmatch(name)
+    if m is None:
+        raise TemplateError([f"template file name must look like <id>.v<version>.json: {name!r}"])
+    return m["id"], int(m["version"])
+
+
+def template_from_file(
+    pf: ParsedFile,
+    *,
+    template_id: str,
+    version: int,
+    mapping: Mapping[str, str] | None = None,
+    units: Mapping[str, str] | None = None,
+    tables: str | None = None,
+    decimal: DecimalMark | None = None,
+    profile: str = "electrochemistry",
+) -> Template:
+    """Build a template from a first file and the user's column choices.
+
+    The unit of each mapped column comes from ``units`` if given, else from the
+    file's unit row, else from the column name (``I/mA``). If none of these
+    gives a unit, the template is rejected and the problem names the field.
+    The result is validated exactly like a template loaded from disk.
+    """
+    blocks = select_blocks(pf, tables)
+    if not blocks:
+        raise TemplateError([f"no table to build a template from (tables={tables!r})"])
+    first = blocks[0]
+    if mapping is None or not mapping:
+        if pf.reader == "gamry_dta":
+            mapping = {t: c for t, c in GAMRY_DEFAULT_MAP.items() if c in first.columns}
+        else:
+            raise TemplateError(["map the columns with --map TARGET=COLUMN"])
+    units = units or {}
+    row = dict(zip(first.columns, first.units, strict=True)) if first.units else {}
+
+    problems: list[str] = []
+    fields: dict[str, dict[str, str]] = {}
+    for target, column in mapping.items():
+        unit = units.get(target)
+        if unit is None and row.get(column):
+            unit = split_reference(row[column] or "")[0]
+        if unit is None:
+            unit = unit_from_header(column)
+        if unit is None:
+            problems.append(
+                f"{target}: unit of column {column!r} unknown; use --unit {target}=UNIT"
+            )
+            continue
+        fields[target] = {"source": column, "unit": unit}
+    for target in units:
+        if target not in mapping:
+            problems.append(f"--unit {target}: field is not mapped")
+    if problems:
+        raise TemplateError(problems)
+
+    data: dict[str, Any] = {
+        "labcsv_template": TEMPLATE_FORMAT_VERSION,
+        "id": template_id,
+        "version": version,
+        "profile": profile,
+        "signature": {
+            "delimiter": pf.delimiter,
+            "decimal": decimal if decimal is not None else pf.decimal,
+            "header": list(first.columns),
+            "unit_row": None if first.units is None else list(first.units),
+            "blocks": "single" if len(blocks) == 1 else "multiple",
+            **({"tables": tables} if tables is not None else {}),
+        },
+        "fields": fields,
+        "conditions": {},
+        "per_file_required": [],
+    }
+    return template_from_dict(data, f"{template_id}.v{version}.json")
