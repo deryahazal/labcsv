@@ -21,5 +21,13 @@ points), **beta** (documented format and public samples only), **planned**.
   `CURVE1`, `CURVE2`, … and skips others such as `OCVCURVE` (reported as a
   warning).
 - `seq` restarts in each table; the Gamry `Pt` column is kept as `aux__Pt`.
+- The Gamry templates pin `TAG` (experiment type) and, where present,
+  `CONVENTION` (current convention) and `IRCOMP` (IR compensation) as raw
+  codes. A file recorded with a different setting is `needs_review`. The CV
+  test file has no `CONVENTION`/`IRCOMP` lines, so `gamry-dta-cv.v1` pins
+  only `TAG`; a template made with `make-template` from a real CV export pins
+  all three.
+- The `Over` column (overload flags) is kept as raw text and not yet
+  interpreted.
 - Status moves from **beta** to **tested** only after real, complete lab
   exports (at least 5 per export type) are checked point by point.

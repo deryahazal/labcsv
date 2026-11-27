@@ -17,6 +17,10 @@
     "potential_V": {"source": "Vf", "unit": "V"},
     "current_A": {"source": "Im", "unit": "A"}
   },
-  "conditions": {},
+  "conditions": {
+    "experiment_type": {"value": "CHRONOA", "origin": "template", "from_file": "TAG"},
+    "gamry_current_convention": {"value": "1", "origin": "template", "from_file": "CONVENTION"},
+    "gamry_ir_compensation": {"value": "0", "origin": "template", "from_file": "IRCOMP"}
+  },
   "per_file_required": []
 }

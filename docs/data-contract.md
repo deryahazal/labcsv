@@ -104,7 +104,9 @@ when complete.
 ## Conditions and per-file values
 
 A condition (e.g. `reference_electrode`) can come from the template, from the
-file's metadata (same key) or from the user (`--set key=value`). The recorded
+file (the metadata key named by the template's `from_file`, else a key of the
+same name, else `potential_reference` from the unit row) or from the user
+(`--set key=value`). File values carry `file_key` and `line` in the record. The recorded
 value follows user > file > template, but a file value that differs from a
 template or user value is a **conflict**: all values are recorded and the file
 is `needs_review`. Names listed in `per_file_required` must come from the file

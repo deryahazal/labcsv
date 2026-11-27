@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +88,9 @@ class FieldMap:
 class Condition:
     value: str
     origin: str = "template"
+    # Metadata key in the file that must hold the same value, e.g. "CONVENTION"
+    # in a Gamry DTA file. A different value makes the file needs_review.
+    from_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -296,18 +299,29 @@ def _parse_conditions(conditions: Any, p: list[str]) -> dict[str, Condition]:
     out: dict[str, Condition] = {}
     for name, entry in conditions.items():
         where = f"conditions.{name}"
-        if not isinstance(entry, dict) or not set(entry) <= {"value", "origin"}:
-            p.append(f"{where}: must be an object with 'value' and optional 'origin'")
+        if not isinstance(entry, dict) or not set(entry) <= {"value", "origin", "from_file"}:
+            p.append(f"{where}: must be an object with 'value' and optional 'origin', 'from_file'")
             continue
         value, origin = entry.get("value"), entry.get("origin", "template")
+        from_file = entry.get("from_file")
         if not isinstance(value, str):
             p.append(f"{where}: value must be a string")
             continue
         if origin != "template":
             p.append(f"{where}: origin in a template must be 'template'")
             continue
-        out[name] = Condition(value, origin)
+        if from_file is not None and not (isinstance(from_file, str) and from_file.strip()):
+            p.append(f"{where}: from_file must be a metadata key")
+            continue
+        out[name] = Condition(value, origin, from_file)
     return out
+
+
+def _condition_to_dict(c: Condition) -> dict[str, str]:
+    data = {"value": c.value, "origin": c.origin}
+    if c.from_file is not None:
+        data["from_file"] = c.from_file
+    return data
 
 
 # --------------------------------------------------------------------------- files
@@ -344,7 +358,7 @@ def template_to_dict(t: Template) -> dict[str, Any]:
         "signature": signature,
         "data_start": t.data_start,
         "fields": {f.target: {"source": f.source, "unit": f.unit} for f in t.fields},
-        "conditions": {k: {"value": c.value, "origin": c.origin} for k, c in t.conditions.items()},
+        "conditions": {k: _condition_to_dict(c) for k, c in t.conditions.items()},
         "per_file_required": list(t.per_file_required),
     }
 
@@ -441,6 +455,14 @@ def _unit_key(unit: str | None) -> str | None:
 
 # Column names that Gamry Framework uses for the measured quantities.
 GAMRY_DEFAULT_MAP = {"time_s": "T", "potential_V": "Vf", "current_A": "Im"}
+# Gamry setup parameters that change how Vf and Im must be read. make-template
+# pins them (raw codes, not translated) so that a later file recorded with a
+# different setting is sent to review. condition name -> metadata key
+GAMRY_PINNED = {
+    "experiment_type": "TAG",
+    "gamry_current_convention": "CONVENTION",
+    "gamry_ir_compensation": "IRCOMP",
+}
 _FILENAME = re.compile(r"(?P<id>.+)\.v(?P<version>[0-9]+)\.json")
 
 
@@ -461,6 +483,7 @@ def template_from_file(
     units: Mapping[str, str] | None = None,
     tables: str | None = None,
     decimal: DecimalMark | None = None,
+    pins: Sequence[str] = (),
     profile: str = "electrochemistry",
 ) -> Template:
     """Build a template from a first file and the user's column choices.
@@ -469,6 +492,10 @@ def template_from_file(
     file's unit row, else from the column name (``I/mA``). If none of these
     gives a unit, the template is rejected and the problem names the field.
     The result is validated exactly like a template loaded from disk.
+
+    Metadata keys in ``pins`` (plus the Gamry setup keys in ``GAMRY_PINNED``
+    for Gamry files) become conditions with ``from_file``: their value in this
+    file is stored, and a later file with a different value needs review.
     """
     blocks = select_blocks(pf, tables)
     if not blocks:
@@ -499,8 +526,20 @@ def template_from_file(
     for target in units:
         if target not in mapping:
             problems.append(f"--unit {target}: field is not mapped")
+    pinned: dict[str, str] = {}
+    if pf.reader == "gamry_dta":
+        pinned.update({n: k for n, k in GAMRY_PINNED.items() if k in pf.meta})
+    for key in pins:
+        if key not in pf.meta:
+            problems.append(f"--pin {key}: no such metadata key in this file")
+        elif key not in pinned.values():
+            pinned[key] = key
     if problems:
         raise TemplateError(problems)
+    conditions = {
+        name: {"value": pf.meta[key].value, "origin": "template", "from_file": key}
+        for name, key in pinned.items()
+    }
 
     data: dict[str, Any] = {
         "labcsv_template": TEMPLATE_FORMAT_VERSION,
@@ -516,7 +555,7 @@ def template_from_file(
             **({"tables": tables} if tables is not None else {}),
         },
         "fields": fields,
-        "conditions": {},
+        "conditions": conditions,
         "per_file_required": [],
     }
     return template_from_dict(data, f"{template_id}.v{version}.json")

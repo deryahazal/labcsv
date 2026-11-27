@@ -33,7 +33,7 @@ from typing import Any
 
 from labcsv.lines import LineKind
 from labcsv.numbers import DecimalMark, NumberParseError, parse_number
-from labcsv.readers.base import Block, ParsedFile
+from labcsv.readers.base import Block, MetaValue, ParsedFile
 from labcsv.template import (
     PROFILES,
     Drift,
@@ -42,7 +42,7 @@ from labcsv.template import (
     select_blocks,
     signature_of,
 )
-from labcsv.units import InexactConversion, factor, to_si
+from labcsv.units import InexactConversion, factor, split_reference, to_si
 
 
 class Status(str, Enum):
@@ -98,6 +98,8 @@ class FieldReport:
 class ConditionValue:
     value: str
     origin: str  # "file", "template" or "user"
+    line: int | None = None  # source line, for values from the file
+    file_key: str | None = None  # metadata key in the file, e.g. "CONVENTION"
 
 
 @dataclass(frozen=True)
@@ -146,30 +148,69 @@ def _choose_decimal(
     return None, None
 
 
+POTENTIAL_REFERENCE = "potential_reference"
+
+
+def derived_conditions(block: Block, reports: tuple[FieldReport, ...]) -> dict[str, MetaValue]:
+    """Conditions the file states outside its metadata.
+
+    The reference electrode of the potential column, from a unit row such as
+    ``V vs. Ref.`` or ``V vs. Ag/AgCl``, is recorded as ``potential_reference``.
+    """
+    out: dict[str, MetaValue] = {}
+    potential = next((r for r in reports if r.target == "potential_V"), None)
+    if potential is not None and block.units is not None and block.unit_line is not None:
+        unit = block.units[block.column_index(potential.source)]
+        reference = split_reference(unit)[1] if unit else None
+        if reference:
+            out[POTENTIAL_REFERENCE] = MetaValue(reference, block.unit_line)
+    return out
+
+
 def _resolve_values(
-    pf: ParsedFile, template: Template, user_values: Mapping[str, str]
-) -> tuple[dict[str, ConditionValue], dict[str, tuple[ConditionValue, ...]], list[Problem]]:
-    """Merge template conditions, file metadata and user values.
+    pf: ParsedFile,
+    template: Template,
+    user_values: Mapping[str, str],
+    derived: Mapping[str, MetaValue],
+) -> tuple[
+    dict[str, ConditionValue], dict[str, tuple[ConditionValue, ...]], list[Problem], list[str]
+]:
+    """Merge template conditions, file values and user values.
+
+    A file value is looked up under the template condition's ``from_file``
+    key (e.g. Gamry ``CONVENTION``), else under the condition's own name, else
+    among values derived from the table (``potential_reference``).
 
     Precedence for the recorded value is user > file > template, but a file
-    value that differs from a template or user value is a conflict: both are
+    value that differs from a template or user value is a conflict: all are
     kept and the file needs review. Source information is never overwritten
-    silently.
+    silently. A ``from_file`` key missing from the file is a warning: the
+    template value is recorded but could not be checked.
     """
     resolved: dict[str, ConditionValue] = {}
     conflicts: dict[str, tuple[ConditionValue, ...]] = {}
     problems: list[Problem] = []
+    warnings: list[str] = []
 
-    names = list(template.conditions) + [
-        n for n in template.per_file_required if n not in template.conditions
-    ]
+    names = list(template.conditions)
+    names += [n for n in template.per_file_required if n not in names]
     names += [n for n in user_values if n not in names]
+    names += [n for n in derived if n not in names]
     for name in names:
+        condition = template.conditions.get(name)
+        key = condition.from_file if condition and condition.from_file else name
+        found = pf.meta.get(key) or derived.get(name)
+
         candidates: list[ConditionValue] = []
-        if name in template.conditions:
-            candidates.append(ConditionValue(template.conditions[name].value, "template"))
-        if name in pf.meta:
-            candidates.append(ConditionValue(pf.meta[name].value, "file"))
+        if condition is not None:
+            candidates.append(ConditionValue(condition.value, "template"))
+        if found is not None:
+            candidates.append(ConditionValue(found.value, "file", found.line, key))
+        elif condition is not None and condition.from_file:
+            warnings.append(
+                f"{name}: {condition.from_file} not found in the file; "
+                "template value recorded but not checked"
+            )
         if name in user_values:
             candidates.append(ConditionValue(user_values[name], "user"))
         if not candidates:
@@ -177,9 +218,10 @@ def _resolve_values(
         file_value = next((c for c in candidates if c.origin == "file"), None)
         if file_value is not None and any(c.value != file_value.value for c in candidates):
             conflicts[name] = tuple(candidates)
-            line = pf.meta[name].line
             others = ", ".join(f"{c.origin}={c.value!r}" for c in candidates)
-            problems.append(Problem(f"conflicting values for {name!r}: {others}", line=line))
+            problems.append(
+                Problem(f"conflicting values for {name!r}: {others}", line=file_value.line)
+            )
         resolved[name] = max(candidates, key=lambda c: ("template", "file", "user").index(c.origin))
 
     for name in template.per_file_required:
@@ -187,7 +229,7 @@ def _resolve_values(
             problems.append(
                 Problem(f"required per-file value {name!r} is missing (use --set {name}=...)")
             )
-    return resolved, conflicts, problems
+    return resolved, conflicts, problems, warnings
 
 
 # --------------------------------------------------------------------------- conversion
@@ -312,8 +354,11 @@ def convert_parsed(
         points += block_points
         missing += block_missing
 
-    conditions, conflicts, value_problems = _resolve_values(pf, template, user_values)
+    conditions, conflicts, value_problems, value_warnings = _resolve_values(
+        pf, template, user_values, derived_conditions(first, reports)
+    )
     problems += value_problems
+    warnings += value_warnings
 
     return result(
         Status.NEEDS_REVIEW if problems else Status.CONVERTED,

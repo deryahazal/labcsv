@@ -68,5 +68,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   units from the unit row or the column name (or `--unit`), maps Gamry
   `T`/`Vf`/`Im` by default, validates the template, never overwrites, and
   checks it on the source file right away.
+- Conditions checked against the file: template conditions may name a
+  metadata key with `from_file`; a different value is a conflict
+  (`needs_review`), a missing key is a warning. `make-template` pins Gamry
+  `TAG`, `CONVENTION` and `IRCOMP` (raw codes) and any `--pin KEY`. The
+  reference electrode from the unit row is recorded as
+  `potential_reference`. The repo's Gamry templates pin these keys.
 - Hypothesis profiles: no per-example deadline; `HYPOTHESIS_PROFILE=ci` runs
   500 examples per property in CI.

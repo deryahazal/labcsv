@@ -17,6 +17,8 @@
     "potential_V": {"source": "Vf", "unit": "V"},
     "current_A": {"source": "Im", "unit": "A"}
   },
-  "conditions": {},
+  "conditions": {
+    "experiment_type": {"value": "CV", "origin": "template", "from_file": "TAG"}
+  },
   "per_file_required": []
 }

@@ -46,7 +46,7 @@ they can be reused on later files with the same export layout.
 | `signature.tables` | optional table name for files with named tables (Gamry DTA): `"CURVE"` selects `CURVE`, `CURVE1`, `CURVE2`, … but not `OCVCURVE`; omitted = every table |
 | `data_start` | `"after_header"` (optional) |
 | `fields` | target field → `{"source": <column>, "unit": <unit>}` |
-| `conditions` | name → `{"value": <string>, "origin": "template"}` (optional) |
+| `conditions` | name → `{"value": <string>, "origin": "template", "from_file": <metadata key>}`; `origin` and `from_file` optional (see below) |
 | `per_file_required` | values that must come from each file or `--set` (optional) |
 
 Unknown keys anywhere are rejected. All problems are reported at once.
@@ -87,6 +87,35 @@ Any difference moves the file to `needs_review`; old factors are never applied.
 | `blocks` | single table became several |
 
 Column order alone is **not** drift: columns are matched by name.
+
+## Conditions checked against the file (`from_file`)
+
+A condition with `from_file` names a metadata key that every later file must
+repeat with the same value:
+
+```json
+"conditions": {
+  "experiment_type":          {"value": "CHRONOA", "from_file": "TAG"},
+  "gamry_current_convention": {"value": "1",       "from_file": "CONVENTION"},
+  "gamry_ir_compensation":    {"value": "0",       "from_file": "IRCOMP"}
+}
+```
+
+- Different value in the file → conflict, both values recorded, `needs_review`.
+- Key missing from the file → warning; the template value is recorded as
+  `origin: "template"` (not checked).
+- Without `from_file`, a condition is compared with a metadata key of the same
+  name, if the file has one.
+
+`labcsv make-template` pins `TAG`, `CONVENTION` and `IRCOMP` automatically for
+Gamry files (when present) and any other key given with `--pin KEY`. Gamry
+values are stored as the raw codes found in the file; LabCSV does not
+translate them (Gamry documents its default convention as anodic current
+positive, but the meaning of each code is not documented in the file).
+
+The reference electrode in a unit row (`V vs. Ref.`, `V vs. Ag/AgCl`) is
+recorded as the condition `potential_reference` with `origin: "file"`. A
+template condition of that name is checked against it.
 
 ## Other rules
 

@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from labcsv import __version__
-from labcsv.convert import ConversionResult
+from labcsv.convert import ConditionValue, ConversionResult
 from labcsv.readers.base import MetaValue, ParsedFile
 from labcsv.template import Template, select_blocks
 
@@ -58,6 +58,15 @@ def _metadata(meta: Mapping[str, MetaValue], redact: bool) -> dict[str, Any]:
             value = REDACTED
         out[key] = {"value": value, "line": mv.line}
     return out
+
+
+def _condition(c: ConditionValue) -> dict[str, Any]:
+    data: dict[str, Any] = {"value": c.value, "origin": c.origin}
+    if c.file_key is not None:
+        data["file_key"] = c.file_key
+    if c.line is not None:
+        data["line"] = c.line
+    return data
 
 
 def _relative(path: Path | None) -> str | None:
@@ -107,13 +116,8 @@ def build_record(
             for f in result.fields
         },
         "aux_columns": list(result.aux_columns),
-        "conditions": {
-            k: {"value": c.value, "origin": c.origin} for k, c in result.conditions.items()
-        },
-        "conflicts": {
-            k: [{"value": c.value, "origin": c.origin} for c in cs]
-            for k, cs in result.conflicts.items()
-        },
+        "conditions": {k: _condition(c) for k, c in result.conditions.items()},
+        "conflicts": {k: [_condition(c) for c in cs] for k, cs in result.conflicts.items()},
         "metadata": _metadata(pf.meta, redact),
         "redacted": redact,
         "lines": {
