@@ -32,5 +32,11 @@ points), **beta** (documented format and public samples only), **planned**.
   makes the file `needs_review`, with one problem per flagged line. The
   characters are reported as they are, not interpreted, and stay in
   `aux__Over`. The provenance record counts them in `flagged_points`.
+- Cross-check: `tests/test_crosscheck_gamry_parser.py` compares every row and
+  channel with gamry-parser (>= 1.1), an independent reader, on the public
+  test files and on generated files with either decimal mark. The only
+  difference is intended: gamry-parser accepts a table shorter than it
+  declares, LabCSV reports it. Run with
+  `python -m pip install -e ".[dev,crosscheck]"`; CI runs it in its own job.
 - Status moves from **beta** to **tested** only after real, complete lab
   exports (at least 5 per export type) are checked point by point.

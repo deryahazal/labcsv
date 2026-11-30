@@ -3,7 +3,7 @@
 ## Development setup
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev]"            # add ,crosscheck to run the gamry-parser cross-check
 ruff check . && ruff format --check . && mypy && python -m pytest
 ```
 

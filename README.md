@@ -66,8 +66,9 @@ Python 3.10 or later. No dependencies outside the standard library.
 
 ## Status
 
-Alpha. Tested on synthetic files and public Gamry test files; not yet
-validated on complete laboratory exports. Details:
+Alpha. Tested on synthetic files and public Gamry test files, and
+cross-checked row by row against an independent reader (gamry-parser);
+not yet validated on complete laboratory exports. Details:
 [supported exports](docs/supported-exports.md),
 [output format](docs/data-contract.md),
 [templates](docs/template-format.md),

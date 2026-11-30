@@ -80,5 +80,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `labcsv check PATH --template T`: dry run over a file or folder that shows
   each file's status, problems with line numbers and warnings, and writes
   nothing. Same exit codes as `convert`.
+- Cross-check against gamry-parser (optional extra `crosscheck`, own CI
+  job): table and row counts, order, T, Vf, Im, auxiliary channels and Over
+  flags agree on the public test files and on generated DTA files with dot
+  or comma decimal marks.
 - Hypothesis profiles: no per-example deadline; `HYPOTHESIS_PROFILE=ci` runs
   500 examples per property in CI.

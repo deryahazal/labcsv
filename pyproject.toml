@@ -22,6 +22,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.10"]
+# Independent reader used only by tests/test_crosscheck_gamry_parser.py
+crosscheck = ["gamry-parser>=1.1,<2"]
 
 [project.scripts]
 labcsv = "labcsv.cli:main"
