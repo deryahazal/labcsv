@@ -1,96 +1,77 @@
 # LabCSV
 
-> **Status: alpha, not released.** The converter works end to end on the
-> project's examples and public test files; it has not yet been checked
-> against complete exports from a lab. Target for v0.1.0: January 2027.
+**Instrument exports in, SI units out, every value traced to its source line.**
 
-Convert instrument text exports into a standard, unit-checked table, and trace
-every value back to its source line.
+LabCSV converts text exports from laboratory instruments into one standard
+table. The decisions you make on the first file (columns, units, decimal mark)
+are saved as a template. Later files are converted only while they still match.
+If anything changed, LabCSV stops and tells you why.
 
 ```text
 $ labcsv convert examples/demo_a/run1_semicolon.csv \
       --template templates/ec-semicolon-ms-mV-mA.v1.json --out review/
 converted     run1_semicolon.csv  -> run1_semicolon.csv (3 points)
 
-1 file(s): 1 converted
-
-$ cat review/run1_semicolon.csv
-measurement_id,file_id,source_line,block_id,seq,time_s,potential_V,current_A
-2296d04995ba:0,2296d04995ba,2,0,0,0.000,0.100,-0.000800
-2296d04995ba:0,2296d04995ba,3,0,1,0.500,0.200,-0.000400
-2296d04995ba:0,2296d04995ba,4,0,2,1.000,0.100,0.000200
-```
-
-Line 3 of the source reads `500;200;-0,400` (ms; mV; mA). Each output row
-names its source line, and `run1_semicolon.provenance.json` records the source
-SHA-256, the template version, the decimal mark and every unit factor.
-
-If the export changes (for example `I/mA` becomes `I/A`), LabCSV stops and
-tells you why instead of silently applying the old factor:
-
-```text
+$ labcsv convert changed.csv --template templates/ec-semicolon-ms-mV-mA.v1.json --out review2/
 needs_review  changed.csv  template does not fit: columns missing from the file: ['I/mA'] (+1 more)
 ```
 
-## What it supports (v0.1)
+## Why
 
-| Input | Support |
-|---|---|
-| Generic CSV/TSV | one table; `,` `;` or tab delimiter; `.` or `,` decimal mark; optional unit row |
-| Gamry Framework DTA | CV and chronoamperometry; one or more `CURVE` tables; auxiliary channels kept |
+A current read in mA instead of A is off by a factor of 1000. A voltammogram
+sorted by potential loses its scan order. Neither mistake raises an error.
+LabCSV makes these decisions explicit and refuses to repeat them silently.
 
-What LabCSV refuses to guess:
+## What it will not guess
 
-- a decimal mark the file does not decide (`1,234`);
-- a thousands separator;
-- a unit that is not in its unit table;
-- a file with fewer rows than it declares (`CURVE TABLE 5258` with 10 rows);
-- metadata that contradicts the template.
+- a decimal mark the file does not decide (`1,234`)
+- a thousands separator
+- a unit outside its unit table
+- a table shorter than it declares (`CURVE TABLE 5258` with 10 rows)
+- a changed setup in a Gamry file (experiment type, current convention, IR compensation)
 
-Such files end in `needs_review` with the reason and the source line.
+Such files end as `needs_review`, with the reason and the source line.
 
-See [docs/supported-exports.md](docs/supported-exports.md),
-[docs/data-contract.md](docs/data-contract.md) and
-[docs/template-format.md](docs/template-format.md).
+## What you get
 
-## Install (development)
+For each file:
+
+- `run1.csv` with `time_s`, `potential_V`, `current_A`, the source line of every
+  row and the original order
+- `run1.provenance.json` with the source SHA-256, template version, unit factors,
+  decimal mark and where each decision came from
+
+For each run: `summary.csv`.
+
+## Quick start
 
 ```bash
-python -m venv .venv
-. .venv/bin/activate          # Windows: .venv\Scripts\activate
-python -m pip install -e ".[dev]"
-python -m pytest
+python -m pip install -e .
+labcsv inspect examples/demo_a/run3_tab.tsv
+labcsv make-template examples/demo_a/run3_tab.tsv \
+    --map time_s=t --map potential_V=E --map current_A=I --out my-export.v1.json
+labcsv convert examples/demo_a/run3_tab.tsv --template my-export.v1.json --out review/
 ```
 
-LabCSV has no runtime dependencies beyond the Python standard library (3.10+).
+Python 3.10 or later. No dependencies outside the standard library.
 
-## Commands
+## Supported
 
-```text
-labcsv inspect FILE
-    what was detected: encoding, delimiter, decimal mark, header, unit row,
-    tables, line counts, issues, ambiguities
+| Input | Scope |
+|---|---|
+| Generic CSV / TSV | one table; `,` `;` or tab; `.` or `,` decimal mark; optional unit row |
+| Gamry Framework DTA | chronoamperometry and cyclic voltammetry; one or more `CURVE` tables |
 
-labcsv make-template FILE --map potential_V="E/mV" --map current_A="I/mA" \
-                          [--unit TARGET=UNIT] [--tables CURVE] --out templates/my-export.v1.json
-    save the decisions made on a first file; checked on that file right away
-    (Gamry files map T, Vf and Im by default)
+## Status
 
-labcsv convert PATH --template T.json --out review/ [--set sample_id=S12] [--redact]
-    convert a file or a whole folder into a new or empty output folder
-```
-
-Exit codes: 0 everything converted, 1 something needs review or is
-unsupported, 2 error.
-
-## Contributing
-
-New export formats are welcome as templates with a sample file, three
-independently checked points and a counterexample. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Alpha. Tested on synthetic files and public Gamry test files; not yet
+validated on complete laboratory exports. Details:
+[supported exports](docs/supported-exports.md),
+[output format](docs/data-contract.md),
+[templates](docs/template-format.md),
+[contributing](CONTRIBUTING.md).
 
 ## License
 
-Code: MIT. Example data in `examples/` is generated by the project and
-released under CC-BY-4.0. Third-party test files keep their own license; see
-the `NOTICE` file next to them.
+Code: MIT. Example data: CC BY 4.0. Third-party test files keep their own
+licenses (see `tests/fixtures/gamry_parser/NOTICE`).
