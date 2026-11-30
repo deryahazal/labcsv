@@ -128,6 +128,7 @@ class ConversionResult:
     problems: tuple[Problem, ...] = ()
     warnings: tuple[str, ...] = ()
     missing_cells: int = 0
+    flagged_points: int = 0  # points the instrument marked (e.g. Gamry "Over")
 
     def measurement_id(self, block_id: str) -> str:
         return f"{self.file_id}:{block_id}"
@@ -349,10 +350,12 @@ def convert_parsed(
     points: list[Point] = []
     aux_columns: tuple[str, ...] = ()
     missing = 0
+    flagged = 0
     for block in selected:
         block_points, aux_columns, block_missing = _convert_block(block, reports, mark, problems)
         points += block_points
         missing += block_missing
+        flagged += _check_flags(pf.reader, block, problems)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)
@@ -369,8 +372,39 @@ def convert_parsed(
         conflicts=conflicts,
         problems=tuple(problems),
         missing_cells=missing,
+        flagged_points=flagged,
         warnings=tuple(warnings),
     )
+
+
+# Columns in which an instrument marks the condition of each point, by reader.
+# Gamry documents "Over" only as "a code indicating various kinds of error
+# conditions"; a clean point is all dots. The meaning of each character is not
+# documented, so any other character is reported as it is, not interpreted.
+FLAG_COLUMNS: dict[str, tuple[str, str]] = {"gamry_dta": ("Over", ".")}
+
+
+def _check_flags(reader: str, block: Block, problems: list[Problem]) -> int:
+    """Report every row whose flag column is not clean; return how many."""
+    spec = FLAG_COLUMNS.get(reader)
+    if spec is None or spec[0] not in block.columns:
+        return 0
+    column, clean = spec
+    index = block.column_index(column)
+    flagged = 0
+    for row in block.rows:
+        text = row.cells[index].strip()
+        if text and set(text) != {clean}:
+            flagged += 1
+            problems.append(
+                Problem(
+                    f"instrument flag {text!r}: the instrument reported an error "
+                    "condition for this point",
+                    line=row.line,
+                    column=column,
+                )
+            )
+    return flagged
 
 
 # --------------------------------------------------------------------------- output

@@ -74,5 +74,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `TAG`, `CONVENTION` and `IRCOMP` (raw codes) and any `--pin KEY`. The
   reference electrode from the unit row is recorded as
   `potential_reference`. The repo's Gamry templates pin these keys.
+- Gamry `Over` flags: a point whose `Over` field is not all dots is a
+  problem (`needs_review`); the raw flag is reported, not interpreted, and
+  counted as `flagged_points` in the provenance record.
 - Hypothesis profiles: no per-example deadline; `HYPOTHESIS_PROFILE=ci` runs
   500 examples per property in CI.

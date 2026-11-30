@@ -27,7 +27,10 @@ points), **beta** (documented format and public samples only), **planned**.
   test file has no `CONVENTION`/`IRCOMP` lines, so `gamry-dta-cv.v1` pins
   only `TAG`; a template made with `make-template` from a real CV export pins
   all three.
-- The `Over` column (overload flags) is kept as raw text and not yet
-  interpreted.
+- The `Over` column is documented by Gamry only as "a code indicating various
+  kinds of error conditions"; a clean point is all dots. Any other character
+  makes the file `needs_review`, with one problem per flagged line. The
+  characters are reported as they are, not interpreted, and stay in
+  `aux__Over`. The provenance record counts them in `flagged_points`.
 - Status moves from **beta** to **tested** only after real, complete lab
   exports (at least 5 per export type) are checked point by point.

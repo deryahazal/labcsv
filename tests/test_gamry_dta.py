@@ -16,7 +16,7 @@ from labcsv.lines import LineKind
 from labcsv.readers import ParsedFile, choose_reader, read_file
 from labcsv.readers.gamry_dta import GamryDtaReader
 from labcsv.readers.generic import GenericReader
-from labcsv.template import load_template
+from labcsv.template import load_template, template_from_dict
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "gamry_parser"
@@ -208,3 +208,63 @@ def test_no_selected_table_is_unsupported(tmp_path: Path) -> None:
     r = convert_parsed(read_file(p), load_template(TEMPLATES / "gamry-dta-cv.v1.json"), file_id="x")
     assert r.status is Status.UNSUPPORTED
     assert "no table named 'CURVE'" in r.problems[0].reason
+
+
+# --------------------------------------------------------------------------- Over flags
+
+
+def _cv_with_over(tmp_path: Path, flags: dict[int, str]) -> Path:
+    """cv_data.dta with the Over field of the given (1-based) lines replaced."""
+    lines = (FIX / "cv_data.dta").read_text(encoding="ascii").split("\n")
+    for number, value in flags.items():
+        cells = lines[number - 1].split("\t")
+        assert cells[-1] == "...........", number
+        cells[-1] = value
+        lines[number - 1] = "\t".join(cells)
+    p = tmp_path / "flagged.DTA"
+    p.write_text("\n".join(lines), encoding="ascii", newline="")
+    return p
+
+
+def test_clean_over_column_is_not_flagged() -> None:
+    _, r = _convert("cv_data.dta", "gamry-dta-cv.v1.json")
+    assert (r.status, r.flagged_points) == (Status.CONVERTED, 0)
+
+
+def test_flagged_points_need_review(tmp_path: Path) -> None:
+    path = _cv_with_over(tmp_path, {25: "..I........", 40: "Q.........."})
+    r = convert_parsed(
+        read_file(path), load_template(TEMPLATES / "gamry-dta-cv.v1.json"), file_id="x"
+    )
+    assert r.status is Status.NEEDS_REVIEW
+    assert r.flagged_points == 2
+    assert [(p.line, p.column) for p in r.problems] == [(25, "Over"), (40, "Over")]
+    assert "instrument flag '..I........'" in r.problems[0].reason
+    # the points are still computed and keep their raw flag for review
+    point = next(p for p in r.points if p.source_line == 25)
+    assert point.aux["Over"] == "..I........"
+    assert point.values["current_A"] == D("3.79513E-9")
+
+
+def test_flags_are_only_read_for_gamry_files(tmp_path: Path) -> None:
+    p = tmp_path / "x.csv"
+    p.write_bytes(b"t/s;E/V;I/mA;Over\n0;0,1;1;X\n")
+    t = template_from_dict(
+        {
+            "labcsv_template": 1,
+            "id": "x",
+            "version": 1,
+            "profile": "electrochemistry",
+            "signature": {
+                "delimiter": ";",
+                "decimal": ",",
+                "header": ["t/s", "E/V", "I/mA", "Over"],
+            },
+            "fields": {
+                "potential_V": {"source": "E/V", "unit": "V"},
+                "current_A": {"source": "I/mA", "unit": "mA"},
+            },
+        }
+    )
+    r = convert_parsed(read_file(p), t, file_id="x")
+    assert (r.status, r.flagged_points) == (Status.CONVERTED, 0)

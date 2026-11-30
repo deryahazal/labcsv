@@ -141,6 +141,7 @@ def build_record(
         ],
         "points": len(result.points),
         "missing_cells": result.missing_cells,
+        "flagged_points": result.flagged_points,
         "drift": [{"key": d.key, "expected": d.expected, "found": d.found} for d in result.drift],
         "problems": [
             {"line": p.line, "column": p.column, "reason": p.reason} for p in result.problems

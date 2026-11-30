@@ -35,7 +35,7 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, fewer rows than declared, missing per-file value, conflicting metadata | no |
+| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, fewer rows than declared, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata | no |
 | `unsupported` | No table, or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 

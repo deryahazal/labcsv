@@ -29,6 +29,7 @@ LabCSV makes these decisions explicit and refuses to repeat them silently.
 - a unit outside its unit table
 - a table shorter than it declares (`CURVE TABLE 5258` with 10 rows)
 - a changed setup in a Gamry file (experiment type, current convention, IR compensation)
+- a point the instrument flagged as an error (Gamry `Over` column)
 
 Such files end as `needs_review`, with the reason and the source line.
 
