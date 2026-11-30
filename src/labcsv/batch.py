@@ -69,17 +69,19 @@ class BatchReport:
         return sum(o.status is status for o in self.outcomes)
 
 
-def collect_sources(path: Path, out_dir: Path) -> tuple[Path, list[Path]]:
+def collect_sources(path: Path, out_dir: Path | None = None) -> tuple[Path, list[Path]]:
     """Return ``(root, files)``; hidden files and the output folder are skipped."""
     if path.is_file():
         return path.parent, [path]
-    out_resolved = out_dir.resolve()
+    out_resolved = out_dir.resolve() if out_dir is not None else None
     files = []
     for p in sorted(path.rglob("*")):
         rel = p.relative_to(path)
         if any(part.startswith(".") for part in rel.parts) or not p.is_file():
             continue
-        if out_resolved == p.resolve() or out_resolved in p.resolve().parents:
+        if out_resolved is not None and (
+            out_resolved == p.resolve() or out_resolved in p.resolve().parents
+        ):
             continue
         files.append(p)
     return path, files

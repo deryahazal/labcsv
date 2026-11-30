@@ -1,4 +1,4 @@
-"""Command line interface: labcsv inspect | make-template | convert.
+"""Command line interface: labcsv inspect | make-template | check | convert.
 
 Exit codes: 0 everything clear, 1 something needs review (ambiguity, issue
 line, warning, unsupported file), 2 error.
@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import TextIO
 
 from labcsv import __version__
-from labcsv.batch import OutputNotEmpty, convert_path
+from labcsv.batch import OutputNotEmpty, collect_sources, convert_path
 from labcsv.convert import Status, convert_parsed
 from labcsv.lines import LineKind
+from labcsv.provenance import file_id
 from labcsv.readers import read_file
 from labcsv.readers.base import ParsedFile
 from labcsv.sniff import DELIMITER_NAMES
@@ -70,6 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--decimal", choices=[".", ","], help="decimal mark if the file cannot tell")
     sp.add_argument("--out", required=True, help="template path, named <id>.v<version>.json")
+
+    sp = sub.add_parser(
+        "check", help="dry run: show what convert would decide, without writing anything"
+    )
+    sp.add_argument("path", help="file or folder")
+    sp.add_argument("--template", required=True)
+    sp.add_argument("--decimal", choices=[".", ","])
+    sp.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
 
     sp = sub.add_parser("convert", help="convert a file or folder with a template")
     sp.add_argument("path")
@@ -264,6 +273,57 @@ def _make_template(args: argparse.Namespace, out: TextIO) -> int:
     return EXIT_OK if check.status is Status.CONVERTED else EXIT_REVIEW
 
 
+def _check(args: argparse.Namespace, out: TextIO) -> int:
+    """Apply the template to every file and report; nothing is written."""
+    source = Path(args.path)
+    if not source.exists():
+        return _error("check", f"{source} does not exist")
+    try:
+        template = load_template(Path(args.template))
+        user_values = _pairs(args.set, "--set")
+    except (TemplateError, ValueError, OSError) as exc:
+        return _error("check", str(exc))
+
+    root, files = collect_sources(source)
+    width = max(len(s.value) for s in Status)
+    counts = {s: 0 for s in Status}
+    for path in files:
+        name = path.relative_to(root).as_posix()
+        try:
+            r = convert_parsed(
+                read_file(path),
+                template,
+                file_id=file_id(path),
+                user_values=user_values,
+                decimal=args.decimal,
+            )
+        except Exception as exc:  # one file must never stop the check
+            counts[Status.ERROR] += 1
+            out.write(f"{Status.ERROR.value:<{width}}  {name}\n  - {type(exc).__name__}: {exc}\n")
+            continue
+        counts[r.status] += 1
+        detail = ""
+        if r.status is Status.CONVERTED:
+            origin = f" from {r.decimal_origin}" if r.decimal_origin else ""
+            mark = f", decimal {r.decimal!r}{origin}" if r.decimal else ""
+            detail = f"  ({len(r.points)} points{mark})"
+        out.write(f"{r.status.value:<{width}}  {name}{detail}\n")
+        for problem in r.problems[:_MAX_LISTED]:
+            out.write(f"  - {problem.describe()}\n")
+        if len(r.problems) > _MAX_LISTED:
+            out.write(f"  - ... {len(r.problems) - _MAX_LISTED} more problems\n")
+        reasons = {p.reason for p in r.problems}
+        for warning in r.warnings:
+            if warning not in reasons:
+                out.write(f"  warning: {warning}\n")
+
+    summary = ", ".join(f"{n} {s.value}" for s, n in counts.items() if n)
+    out.write(f"\n{len(files)} file(s): {summary or 'none found'}\nnothing was written\n")
+    if counts[Status.ERROR]:
+        return EXIT_ERROR
+    return EXIT_OK if files and counts[Status.CONVERTED] == len(files) else EXIT_REVIEW
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -274,6 +334,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _inspect(Path(args.file), sys.stdout)
     if args.command == "convert":
         return _convert(args, sys.stdout)
+    if args.command == "check":
+        return _check(args, sys.stdout)
     return _make_template(args, sys.stdout)
 
 

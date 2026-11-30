@@ -51,6 +51,7 @@ python -m pip install -e .
 labcsv inspect examples/demo_a/run3_tab.tsv
 labcsv make-template examples/demo_a/run3_tab.tsv \
     --map time_s=t --map potential_V=E --map current_A=I --out my-export.v1.json
+labcsv check examples/demo_a/run3_tab.tsv --template my-export.v1.json     # dry run, writes nothing
 labcsv convert examples/demo_a/run3_tab.tsv --template my-export.v1.json --out review/
 ```
 

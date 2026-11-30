@@ -77,5 +77,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gamry `Over` flags: a point whose `Over` field is not all dots is a
   problem (`needs_review`); the raw flag is reported, not interpreted, and
   counted as `flagged_points` in the provenance record.
+- `labcsv check PATH --template T`: dry run over a file or folder that shows
+  each file's status, problems with line numbers and warnings, and writes
+  nothing. Same exit codes as `convert`.
 - Hypothesis profiles: no per-example deadline; `HYPOTHESIS_PROFILE=ci` runs
   500 examples per property in CI.

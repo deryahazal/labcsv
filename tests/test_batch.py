@@ -393,3 +393,63 @@ def test_cli_make_template_needs_versioned_name(tmp_path: Path) -> None:
         ]
     )
     assert code == cli.EXIT_ERROR
+
+
+# --------------------------------------------------------------------------- check
+
+
+def test_cli_check_reports_without_writing(
+    tmp_path: Path, mixed_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    tpl = str(TEMPLATES / "ec-semicolon-ms-mV-mA.v1.json")
+    assert cli.main(["check", str(mixed_folder), "--template", tpl]) == cli.EXIT_REVIEW
+    out = capsys.readouterr().out
+    assert "needs_review  a/changed.csv\n" in out
+    assert "  - template does not fit: columns missing from the file: ['I/mA']\n" in out
+    assert "converted     a/run.csv  (3 points, decimal ',' from template)\n" in out
+    assert "unsupported   note.txt\n  - no data table found\n" in out
+    assert "warning: no data table found" not in out  # not repeated
+    assert "4 file(s): 2 converted, 1 needs_review, 1 unsupported" in out
+    assert out.rstrip().endswith("nothing was written")
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+
+
+def test_cli_check_clean_file(capsys: pytest.CaptureFixture[str]) -> None:
+    tpl = str(TEMPLATES / "gamry-dta-cv.v1.json")
+    assert cli.main(["check", str(GAMRY / "cv_data.dta"), "--template", tpl]) == cli.EXIT_OK
+    assert (
+        "converted     cv_data.dta  (50 points, decimal '.' from file)" in capsys.readouterr().out
+    )
+
+
+def test_cli_check_lists_problems_with_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    tpl = str(TEMPLATES / "gamry-dta-chronoa.v1.json")
+    assert cli.main(["check", str(GAMRY / "chronoa_data.dta"), "--template", tpl]) == (
+        cli.EXIT_REVIEW
+    )
+    out = capsys.readouterr().out
+    assert "  - line 65: table CURVE declares 5258 rows but 10 were read" in out
+
+
+def test_cli_check_passes_user_values(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    tpl = str(TEMPLATES / "gamry-dta-chronoa.v1.json")
+    args = ["check", str(GAMRY / "chronoa_data.dta"), "--template", tpl]
+    cli.main([*args, "--set", "experiment_type=CV"])
+    assert "conflicting values for 'experiment_type'" in capsys.readouterr().out
+
+
+def test_cli_check_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tpl = str(TEMPLATES / "ec-semicolon-ms-mV-mA.v1.json")
+    assert cli.main(["check", str(tmp_path / "nope"), "--template", tpl]) == cli.EXIT_ERROR
+    assert cli.main(["check", str(DEMO_A), "--template", str(tmp_path / "x.v1.json")]) == (
+        cli.EXIT_ERROR
+    )
+
+    def boom(path: Path) -> Any:
+        raise RuntimeError("simulated reader bug")
+
+    monkeypatch.setattr(cli, "read_file", boom)
+    assert cli.main(["check", str(DEMO_A / "run1_semicolon.csv"), "--template", tpl]) == (
+        cli.EXIT_ERROR
+    )
