@@ -1,6 +1,6 @@
 name: New export format / template
 description: Propose support for an instrument export that LabCSV does not read yet.
-labels: [template]
+labels: [enhancement]
 body:
   - type: input
     id: instrument

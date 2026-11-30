@@ -30,12 +30,25 @@ _NUL = bytes([0])
 _MICRO = chr(0xB5) + chr(0x3BC)  # MICRO SIGN, GREEK SMALL LETTER MU
 _OHM = chr(0x3A9) + chr(0x2126)  # GREEK CAPITAL OMEGA, OHM SIGN
 _DEG = chr(0xB0)
+_SUP2 = chr(0xB2)  # SUPERSCRIPT TWO, as in cm2
+_AREA = rf"(?:[cm]?m(?:2|\^2|{_SUP2}))"
+_SIMPLE_UNIT = (
+    rf"(?:[pnu{_MICRO}mkM]?(?:s|V|A|Hz|W|C|F|K|g|L|mol|ohm|[{_OHM}])"
+    rf"|{_AREA}|nm|min|h|%|{_DEG}C|a\.u\.|au|AU|Abs|#|bits?)"
+)
+# A unit or a compound unit ("mA/cm2", "mA cm-2"), without brackets.
 _UNIT_TOKEN = re.compile(
-    r"[\[(]?\s*(?:"
-    rf"[pnu{_MICRO}mkM]?(?:s|V|A|Hz|W|C|F|K|g|L|ohm|[{_OHM}])"
-    rf"|nm|min|h|%|{_DEG}C|a\.u\.|au|AU|Abs|#|bits?"
-    r"|V\s+vs\.?\s*\S+"
-    r")\s*[\])]?",
+    rf"{_SIMPLE_UNIT}(?:\s*/\s*{_SIMPLE_UNIT}|\s+[cm]?m\^?-(?:2|{_SUP2}))*",
+)
+# Only a potential has a reference electrode: "mV vs. Ag/AgCl", not "A vs B".
+_POTENTIAL_UNIT = re.compile(rf"[pnu{_MICRO}mk]?V")
+_REFERENCE = re.compile(r"(?P<unit>\S+)\s+vs\.?\s*\S")
+_BRACKETED = re.compile(r"\[(?P<a>[^\]]*)\]|\((?P<b>[^)]*)\)")
+# Cells that stand for a missing value. They neither make a row numeric nor
+# make it text, so "0;NaN;NaN" is still a data row, not a header.
+_MISSING_TOKENS = frozenset(
+    {"nan", "-nan", "+nan", "inf", "-inf", "+inf", "infinity", "-infinity", "+infinity"}
+    | {"n/a", "#n/a", "na", "-", "--", "---", "null", "none"}
 )
 
 
@@ -112,15 +125,23 @@ def split_lines(text: str) -> tuple[list[str], str]:
 # --------------------------------------------------------------------------- rows and cells
 
 
-def split_row(line: str, delimiter: str) -> tuple[str, ...] | None:
-    """Split one line with CSV quoting rules; ``None`` if the quoting is broken."""
+def split_row_checked(line: str, delimiter: str) -> tuple[tuple[str, ...] | None, str | None]:
+    """Split one line with CSV quoting rules; ``(None, reason)`` if it cannot be split."""
     try:
         rows = list(csv.reader([line], delimiter=delimiter, quotechar='"', strict=True))
-    except csv.Error:
-        return None
+    except csv.Error as exc:
+        message = str(exc)
+        if "expected after" in message or "unexpected end of data" in message:
+            return None, "unbalanced quotes"
+        return None, f"cannot split row: {message}"
     if len(rows) != 1:
-        return None
-    return tuple(rows[0])
+        return None, "unbalanced quotes"
+    return tuple(rows[0]), None
+
+
+def split_row(line: str, delimiter: str) -> tuple[str, ...] | None:
+    """Split one line with CSV quoting rules; ``None`` if the line cannot be split."""
+    return split_row_checked(line, delimiter)[0]
 
 
 def is_numeric_cell(cell: str) -> bool:
@@ -134,20 +155,53 @@ def is_numeric_cell(cell: str) -> bool:
     return True
 
 
-def _numeric_share(row: Sequence[str]) -> tuple[int, int]:
+def is_missing_token(cell: str) -> bool:
+    """``NaN``, ``-``, ``N/A`` and similar stand-ins for a missing value."""
+    return cell.strip().casefold() in _MISSING_TOKENS
+
+
+def _numeric_share(row: Sequence[str]) -> tuple[int, int, int]:
+    """(numeric cells, missing-value tokens, non-empty cells)."""
     nonempty = [c for c in row if c.strip()]
-    return sum(is_numeric_cell(c) for c in nonempty), len(nonempty)
+    numeric = [is_numeric_cell(c) for c in nonempty]
+    missing = sum(not n and is_missing_token(c) for c, n in zip(nonempty, numeric, strict=True))
+    return sum(numeric), missing, len(nonempty)
 
 
 def is_numeric_row(row: Sequence[str]) -> bool:
-    """At least one numeric cell, and at least half of the non-empty cells numeric."""
-    numeric, nonempty = _numeric_share(row)
-    return numeric > 0 and 2 * numeric >= nonempty
+    """At least one numeric cell, and at least half of the non-empty cells numeric.
+
+    Missing-value tokens such as ``NaN`` count with the numbers here.
+    """
+    numeric, missing, nonempty = _numeric_share(row)
+    return numeric > 0 and 2 * (numeric + missing) >= nonempty
+
+
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+
+def _is_label_row(row: Sequence[str]) -> bool:
+    """Every non-empty cell is text with a letter: no number, no missing token."""
+    cells = [c for c in row if c.strip()]
+    return bool(cells) and all(
+        _HAS_LETTER.search(c) and not is_numeric_cell(c) and not is_missing_token(c) for c in cells
+    )
+
+
+def _is_unit_cell(cell: str) -> bool:
+    text = cell.strip()
+    bracketed = _BRACKETED.fullmatch(text)
+    if bracketed is not None:
+        text = (bracketed["a"] if bracketed["a"] is not None else bracketed["b"]).strip()
+    reference = _REFERENCE.match(text)
+    if reference is not None:
+        return _POTENTIAL_UNIT.fullmatch(reference["unit"]) is not None
+    return _UNIT_TOKEN.fullmatch(text) is not None
 
 
 def looks_like_unit_row(row: Sequence[str]) -> bool:
-    cells = [c.strip() for c in row if c.strip()]
-    return bool(cells) and all(_UNIT_TOKEN.fullmatch(c) for c in cells)
+    cells = [c for c in row if c.strip()]
+    return bool(cells) and all(_is_unit_cell(c) for c in cells)
 
 
 # --------------------------------------------------------------------------- delimiter
@@ -181,7 +235,7 @@ def _score(lines: Sequence[str], delimiter: str) -> _DelimiterScore | None:
     if n_fields < 2:
         return None
     shares = [_numeric_share(r) for r in numeric_rows if len(r) == n_fields]
-    fraction = sum(n / max(total, 1) for n, total in shares) / len(shares)
+    fraction = sum(n / max(total, 1) for n, _, total in shares) / len(shares)
     return _DelimiterScore(delimiter, n_fields, support, fraction)
 
 
@@ -216,18 +270,86 @@ def _previous_nonblank(lines: Sequence[str], index: int) -> int | None:
     return None
 
 
+_PREAMBLE_LOOKAHEAD = 200
+
+
+def _table_row(
+    lines: Sequence[str], index: int, delimiter: str, n_fields: int
+) -> tuple[str, ...] | None:
+    if not lines[index].strip():
+        return None
+    row = split_row(lines[index], delimiter)
+    return row if row is not None and len(row) == n_fields else None
+
+
+def _next_nonblank(lines: Sequence[str], index: int) -> int | None:
+    for j in range(index + 1, len(lines)):
+        if lines[j].strip():
+            return j
+    return None
+
+
+def _after_numeric_preamble(
+    lines: Sequence[str], delimiter: str, n_fields: int, data_start: int
+) -> int:
+    """Skip ``key,number,number`` metadata rows that sit above the real header.
+
+    ``Potential window,-0.5,0.5`` is numeric enough to look like data. The
+    table start moves down only when all of these hold:
+
+    - no text row of the table width sits directly above ``data_start`` (else
+      that row is already the header, and labelled rows are data, e.g. a
+      ``Sample`` column);
+    - the rows from ``data_start`` on are labelled (text first cell) up to a
+      pure text row of the table width, the header;
+    - below that header (and an optional unit row) comes a numeric row whose
+      first cell is not a label.
+
+    Otherwise ``data_start`` stays, and any later header-like row is an issue.
+    """
+    above = _previous_nonblank(lines, data_start)
+    if above is not None and _table_row(lines, above, delimiter, n_fields) is not None:
+        return data_start
+
+    def labelled(row: Sequence[str]) -> bool:
+        first = row[0].strip()
+        return bool(_HAS_LETTER.search(first)) and not is_missing_token(first)
+
+    header = None
+    for j in range(data_start, min(len(lines), data_start + _PREAMBLE_LOOKAHEAD)):
+        row = _table_row(lines, j, delimiter, n_fields)
+        if row is None:
+            continue
+        if is_numeric_row(row):
+            if not labelled(row):
+                return data_start  # a real data row: no label in front
+            continue
+        if _is_label_row(row):
+            header = j
+        break
+    if header is None:
+        return data_start
+    k = _next_nonblank(lines, header)
+    unit = None if k is None else _table_row(lines, k, delimiter, n_fields)
+    if k is not None and unit is not None and looks_like_unit_row(unit):
+        k = _next_nonblank(lines, k)
+    row = None if k is None else _table_row(lines, k, delimiter, n_fields)
+    if k is None or row is None or not is_numeric_row(row) or labelled(row):
+        return data_start
+    return k
+
+
 def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout:
     """Find the first data row, then the header (and optional unit row) above it."""
     data_start = None
-    for i, line in enumerate(lines):
-        if not line.strip():
-            continue
-        row = split_row(line, delimiter)
-        if row is not None and len(row) == n_fields and is_numeric_row(row):
+    for i in range(len(lines)):
+        row = _table_row(lines, i, delimiter, n_fields)
+        if row is not None and is_numeric_row(row):
             data_start = i
             break
     if data_start is None:
         return Layout(None, None, None)
+    data_start = _after_numeric_preamble(lines, delimiter, n_fields, data_start)
 
     def table_text_row(index: int | None) -> tuple[str, ...] | None:
         if index is None:
@@ -267,21 +389,46 @@ def _unambiguous(cell: str) -> bool:
     return True
 
 
-def detect_decimal(rows: Sequence[Sequence[str]]) -> tuple[DecimalMark | None, list[str]]:
-    """Decide the decimal mark from the numeric columns of the data rows.
+def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
+    """The number cells of the numeric columns of one table.
 
-    Returns ``(None, [])`` when no value contains a mark (integers only) and
-    ``(None, [reason])`` when the data does not decide it.
+    A column is numeric when at least half of its non-empty cells are numbers
+    or missing-value tokens. Text cells in such a column (``NaN``, ``n/a``)
+    are left out: they say nothing about the decimal mark.
     """
     if not rows:
-        return None, []
+        return []
     width = max(len(r) for r in rows)
     cells: list[str] = []
     for col in range(width):
         column = [r[col] for r in rows if col < len(r) and r[col].strip()]
-        if column and 2 * sum(is_numeric_cell(c) for c in column) >= len(column):
-            cells.extend(column)
+        numbers: list[str] = []
+        missing = 0
+        for c in column:
+            if is_numeric_cell(c):
+                numbers.append(c)
+            elif is_missing_token(c):
+                missing += 1
+        if numbers and 2 * (len(numbers) + missing) >= len(column):
+            cells.extend(numbers)
+    return cells
 
+
+def detect_decimal(rows: Sequence[Sequence[str]]) -> tuple[DecimalMark | None, list[str]]:
+    """Decide the decimal mark from the numeric columns of one table's data rows.
+
+    Returns ``(None, [])`` when no value contains a mark (integers only) and
+    ``(None, [reason])`` when the data does not decide it.
+    """
+    return decide_decimal(numeric_cells(rows))
+
+
+def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]:
+    """Decide the decimal mark from number cells, e.g. those of several tables.
+
+    Tables must be collected one by one with :func:`numeric_cells`: columns
+    are only comparable within a table.
+    """
     marked = [c for c in cells if "." in c or "," in c]
     if not marked:
         return None, []

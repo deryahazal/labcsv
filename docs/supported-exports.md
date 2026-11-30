@@ -8,7 +8,7 @@ points), **beta** (documented format and public samples only), **planned**.
 | Generic CSV/TSV | any | one table; `,` `;` or tab; `.` or `,` decimal; optional unit row | `ec-*` in `templates/` | beta | `examples/demo_a` (synthetic) | project tests |
 | Gamry DTA | Gamry Framework | chronoamperometry, one `CURVE` table; `.` or `,` decimal | `gamry-dta-chronoa.v1` | beta | gamry-parser test files (shortened excerpts) | project tests |
 | Gamry DTA | Gamry Framework | cyclic voltammetry, `CURVE1…CURVEn`; `.` or `,` decimal | `gamry-dta-cv.v1` | beta | gamry-parser `cv_data.dta` | project tests |
-| Shimadzu UVProbe ASCII | UVProbe | single spectrum | — | planned (v0.2) | — | — |
+| Shimadzu UVProbe ASCII | UVProbe | single spectrum | none yet | planned (v0.2) | none | none |
 
 ## Gamry DTA notes
 
@@ -21,6 +21,13 @@ points), **beta** (documented format and public samples only), **planned**.
   `CURVE1`, `CURVE2`, … and skips others such as `OCVCURVE` (reported as a
   warning).
 - `seq` restarts in each table; the Gamry `Pt` column is kept as `aux__Pt`.
+- A file is recognised as Gamry when its first non-blank line is `EXPLAIN`,
+  with LF, CRLF or CR line endings.
+- A table name that occurs twice, or a parameter repeated with a different
+  value, is an issue line (`needs_review`). A row or note count that is not
+  a plain number is a warning and is not used.
+- If the tables of a file have different columns (`OCVCURVE` and `CURVE`),
+  `make-template` asks for `--tables`.
 - The Gamry templates pin `TAG` (experiment type) and, where present,
   `CONVENTION` (current convention) and `IRCOMP` (IR compensation) as raw
   codes. A file recorded with a different setting is `needs_review`. The CV

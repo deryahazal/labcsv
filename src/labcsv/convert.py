@@ -226,7 +226,7 @@ def _resolve_values(
         resolved[name] = max(candidates, key=lambda c: ("template", "file", "user").index(c.origin))
 
     for name in template.per_file_required:
-        if name not in resolved:
+        if name not in resolved or resolved[name].origin == "template":
             problems.append(
                 Problem(f"required per-file value {name!r} is missing (use --set {name}=...)")
             )
@@ -255,6 +255,17 @@ def _convert_block(
             if not text.strip():
                 values[report.target] = None
                 missing += 1
+                continue
+            if mark is None and ("." in text or "," in text):
+                # Without a decided mark each cell would pick its own reading.
+                problems.append(
+                    Problem(
+                        f"{text.strip()!r}: decimal mark not decided (use --decimal)",
+                        line=row.line,
+                        column=report.source,
+                    )
+                )
+                values[report.target] = None
                 continue
             try:
                 number = parse_number(text, mark)
@@ -322,6 +333,15 @@ def convert_parsed(
         for ln in pf.lines
         if ln.kind is LineKind.ISSUE
     ]
+    # The file left the decimal mark open and neither the template nor the
+    # user decided it: the same file must not convert here and need review in
+    # ``inspect``.
+    if mark is None:
+        problems += [Problem(f"{a} (use --decimal)") for a in pf.ambiguities]
+
+    ids = [b.id for b in selected]
+    for name in sorted({i for i in ids if ids.count(i) > 1}):
+        problems.append(Problem(f"table name {name!r} occurs more than once"))
 
     first = selected[0]
     for block in selected[1:]:

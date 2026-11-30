@@ -17,5 +17,6 @@ All three must convert to identical standard values.
 Points 0 and 2 have the same potential but different time and current: both
 must be kept, in source order.
 
-The expected values (answer key) live in `tests/reference/demo_a.csv` and are
-prepared by hand, independently of LabCSV.
+The expected values (answer key) go in `tests/reference/demo_a.csv` and are
+prepared by hand, independently of LabCSV. Until that file exists,
+`tests/test_demo_a.py` is skipped (see `tests/reference/README.md`).

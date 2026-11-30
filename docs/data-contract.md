@@ -35,7 +35,7 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, fewer rows than declared, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata | no |
+| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
 | `unsupported` | No table, or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 
@@ -48,8 +48,11 @@ problem never stops the others.
 empty. For each source `a/run1.DTA` it writes `a/run1.csv` (only if
 `converted`) and `a/run1.provenance.json`, plus one `summary.csv`. Two sources
 that would get the same output name (`run.csv` and `run.DTA`) both keep their
-full name (`run.csv.csv`, `run.DTA.csv`). Hidden files and the output folder
-itself are skipped. Outputs are written to `DIR/.staging/` and moved into place
+full name (`run.csv.csv`, `run.DTA.csv`). A name that is still taken (by
+another output, by `summary.csv` or by a folder; case is ignored) gets `~2`,
+`~3`, ... (`Summary` becomes `Summary~2.csv`). Sources are processed in
+code-point order of their relative path, the same on every platform. Hidden
+files and the output folder itself are skipped. Outputs are written to `DIR/.staging/` and moved into place
 when complete.
 
 ## Provenance record (`<file>.provenance.json`)
@@ -92,12 +95,19 @@ when complete.
 - Factors are written as exact decimal strings.
 - With the same input and settings, every field except `created_utc` is
   identical between runs (tested byte for byte).
-- `lines` adds up: `total = header + meta + blank + data + issue`.
+- `lines` adds up: `total = header + meta + blank + data + issue`, where
+  `total` is the number of lines in the decoded source text, counted apart
+  from the classification.
 - `output` is `null` unless the file was `converted`.
 - `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
   OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
-  path; the line number stays. `source.path_relative` is always relative to
-  the input folder.
+  path; the line number stays. The same values are masked wherever else they
+  appear: conditions and conflicts (also a `--set` value whose name is one of
+  these keys), problems, warnings, error records and `summary.csv`. In
+  messages a value is masked where it is quoted or a whole word; absolute
+  paths are masked whole, spaces included. Line numbers and column names
+  stay.
+  `source.path_relative` is always relative to the input folder.
 - A file that raised an unexpected exception gets a minimal record with
   `status: "error"` and the exception text.
 
@@ -110,10 +120,13 @@ same name, else `potential_reference` from the unit row) or from the user
 value follows user > file > template, but a file value that differs from a
 template or user value is a **conflict**: all values are recorded and the file
 is `needs_review`. Names listed in `per_file_required` must come from the file
-or the user; otherwise the file is `needs_review`.
+or the user; otherwise the file is `needs_review`. A template value never
+stands in for them.
 
 The decimal mark used for conversion comes from the user (`--decimal`), else
-the template, else the file; its origin is recorded.
+the template, else the file; its origin is recorded. If none of them decides
+it, the file's ambiguity and every mapped cell containing `.` or `,` are
+problems: cells are never read each with its own mark.
 
 ## Format detection (generic reader)
 
@@ -122,14 +135,16 @@ the template, else the file; its origin is recorded.
 | Encoding | UTF-8/UTF-16 BOM → UTF-8 → cp1252 → latin-1 | fallbacks are warnings |
 | Line endings | split only on CRLF, CR, LF | `mixed` is a warning |
 | Delimiter | `,` `;` or tab, CSV quoting; the candidate with the most numeric rows of equal width wins, then the higher share of numeric cells | tie → ambiguity |
-| Data start | first numeric row with the table width | no table → `unsupported` |
-| Header / unit row | the text row above the data; if it looks like units and another text row of the same width is above it, that one is the header | no header → columns `column_1…`, warning |
-| Decimal mark | the only mark under which every numeric cell parses; at least one value must be unambiguous | ambiguity |
+| Data start | first numeric row with the table width; missing-value tokens (`NaN`, `-`, `n/a`, `inf`) count with the numbers. Labelled rows such as `Potential window,-0.5,0.5` followed by a text header are metadata (one warning per row), but only when no header sits above them and the rows under that header are not labelled themselves | no table → `unsupported` |
+| Header / unit row | the text row above the data; if it looks like units (also `mV vs. Ag/AgCl`, `mA/cm2`; a reference only after a potential unit) and another text row of the same width is above it, that one is the header | no header → columns `column_1…`, warning |
+| Decimal mark | the only mark under which every number cell of the numeric columns parses (text such as `NaN` is ignored); at least one value must be unambiguous. Gamry files: columns are compared within each table | ambiguity |
 
 Line accounting for the generic reader: lines above the header are `meta` or
 `blank`; header and unit rows are `header`; from the first data row on, a line
 is `data` (table width), `blank`, or `issue` with a reason (wrong field count,
-unbalanced quotes). Lines are never dropped.
+unbalanced quotes or another CSV error, named). A metadata line whose key
+already appeared with a different value is also an `issue`; the first value
+is kept. Lines are never dropped.
 
 ## Number parsing
 

@@ -47,6 +47,10 @@ _HEADER_UNIT = re.compile(
     r"^.*?(?:/\s*(?P<slash>[^/\[\]()]+)|\[(?P<bracket>[^\]]+)\]|\((?P<paren>[^)]+)\)|"
     r"\s+in\s+(?P<word>\S+))\s*$"
 )
+# "E [mV vs. SCE]", "E (V vs Ag/AgCl)": the unit and its reference in brackets
+_BRACKETED_UNIT = re.compile(r"^.*?(?:\[(?P<bracket>[^\]]+)\]|\((?P<paren>[^)]+)\))\s*$")
+# " vs. Ag/AgCl" after the unit in "E/mV vs. Ag/AgCl"; the reference may contain "/"
+_REFERENCE_SUFFIX = re.compile(r"\s+vs\.?\s*\S.*$")
 
 
 class UnknownUnit(ValueError):
@@ -83,12 +87,30 @@ def normalize_unit(text: str) -> str:
 
 
 def unit_from_header(name: str) -> str | None:
-    """Unit written inside a column name (``t/ms``, ``I [mA]``, ``I (mA)``), if any."""
-    m = _HEADER_UNIT.match(name.strip())
-    if m is None:
-        return None
-    raw = next(g for g in m.group("slash", "bracket", "paren", "word") if g is not None)
-    return normalize_unit(raw)
+    """Unit written inside a column name (``t/ms``, ``I [mA]``, ``I (mA)``), if any.
+
+    A reference electrode is not part of the unit: ``E/mV vs. Ag/AgCl`` and
+    ``E [mV vs. SCE]`` both give ``mV``.
+    """
+    text = name.strip()
+    candidates: list[str] = []
+    m = _BRACKETED_UNIT.match(text)
+    if m is not None:  # "E [mV vs. SCE]", "E vs. SCE [mV]"
+        candidates.append(m["bracket"] or m["paren"])
+    # "E/mV vs. Ag/AgCl" without the reference, then the name as written
+    # ("E vs. SCE / mV", "E vs SCE in mV").
+    for variant in (_REFERENCE_SUFFIX.sub("", text), text):
+        m = _HEADER_UNIT.match(variant)
+        if m is not None:
+            candidates.append(
+                next(g for g in m.group("slash", "bracket", "paren", "word") if g is not None)
+            )
+    units = [normalize_unit(split_reference(c)[0]) for c in candidates]
+    # A known unit wins, so "AgCl" from "E/mV vs. Ag/AgCl" is never the answer.
+    known = [u for u in units if any(u in table for table in UNITS.values())]
+    if known:
+        return known[0]
+    return units[0] if units else None
 
 
 def is_known(quantity: str, unit: str) -> bool:

@@ -96,9 +96,12 @@ class ParsedFile:
     warnings: tuple[str, ...] = ()
     ambiguities: tuple[str, ...] = ()  # decisions the file alone cannot make
     line_ending: str = "LF"
+    # Number of lines in the decoded source text, counted independently of
+    # ``lines`` so that a reader that skips a line is caught.
+    source_lines: int | None = None
 
     def counts(self) -> LineCounts:
-        return count_lines(self.lines)
+        return count_lines(self.lines, self.source_lines)
 
     def block(self, block_id: str) -> Block:
         for b in self.blocks:

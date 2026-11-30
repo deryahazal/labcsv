@@ -16,7 +16,7 @@ from labcsv.lines import LineKind
 from labcsv.readers import ParsedFile, choose_reader, read_file
 from labcsv.readers.gamry_dta import GamryDtaReader
 from labcsv.readers.generic import GenericReader
-from labcsv.template import load_template, template_from_dict
+from labcsv.template import TemplateError, load_template, template_from_dict, template_from_file
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "gamry_parser"
@@ -119,6 +119,95 @@ def test_cp1252_crlf_file(tmp_path: Path) -> None:
     assert (pf.encoding, pf.line_ending, pf.decimal) == ("cp1252", "CRLF", ",")
     assert pf.lines[2].kind is LineKind.META
     assert pf.blocks[0].rows[0].cells == ("0", "1,5E-003")
+
+
+def _dta(tmp_path: Path, text: str, name: str = "x.DTA") -> Path:
+    p = tmp_path / name
+    p.write_bytes(text.encode("utf-8"))
+    return p
+
+
+SMALL = "EXPLAIN\nTAG\tCV\nCURVE\tTABLE\n\tPt\tT\n\t#\ts\n\t0\t1\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [SMALL.replace("\n", "\r"), "\n\n" + SMALL, SMALL.replace("\n", "\r\n")],
+    ids=["CR", "leading-blank", "CRLF"],
+)
+def test_gamry_file_is_recognised_whatever_the_line_endings(tmp_path: Path, text: str) -> None:
+    p = _dta(tmp_path, text)
+    assert isinstance(choose_reader(p), GamryDtaReader)
+    assert [b.id for b in read_file(p).blocks] == ["CURVE"]
+
+
+def test_cr_only_public_file_reads_like_the_original(tmp_path: Path) -> None:
+    original = read_file(FIX / "chronoa_data.dta")
+    data = (FIX / "chronoa_data.dta").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r")
+    p = tmp_path / "cr.dta"
+    p.write_bytes(data)
+    pf = read_file(p)
+    assert pf.reader == "gamry_dta"
+    assert pf.blocks[0].rows == original.blocks[0].rows
+
+
+@pytest.mark.parametrize("count", [chr(0xB2), "x", "-1", chr(0x661)])  # ARABIC-INDIC ONE
+def test_non_ascii_or_bad_counts_do_not_crash(tmp_path: Path, count: str) -> None:
+    text = (
+        f"EXPLAIN\nNOTES\tNOTES\t{count}\t&Notes\nCURVE\tTABLE\t{count}\n\tPt\tT\n\t#\ts\n\t0\t1\n"
+    )
+    pf = read_file(_dta(tmp_path, text))
+    assert pf.blocks[0].declared_rows is None
+    assert sum("is not a number" in w for w in pf.warnings) == 2
+
+
+def test_repeated_table_name_needs_review(tmp_path: Path) -> None:
+    src = (FIX / "cv_data.dta").read_text(encoding="utf-8")
+    pf = read_file(_dta(tmp_path, src.replace("CURVE2\tTABLE", "CURVE1\tTABLE")))
+    issues = {ln.number: ln.reason for ln in pf.lines if ln.kind is LineKind.ISSUE}
+    assert issues == {33: "table name 'CURVE1' repeats (first at line 20)"}
+    template = load_template(TEMPLATES / "gamry-dta-cv.v1.json")
+    r = convert_parsed(pf, template, file_id="x")
+    assert r.status is Status.NEEDS_REVIEW
+    assert any("occurs more than once" in p.reason for p in r.problems)
+
+
+def test_conflicting_parameter_is_an_issue(tmp_path: Path) -> None:
+    text = SMALL.replace("TAG\tCV\n", "TAG\tCV\nIRCOMP\tSELECTOR\t0\nIRCOMP\tSELECTOR\t1\n")
+    pf = read_file(_dta(tmp_path, text))
+    assert pf.meta["IRCOMP"].value == "0"
+    assert pf.lines[3].kind is LineKind.ISSUE
+    assert (
+        pf.lines[3].reason == "parameter 'IRCOMP' repeats with a different value (line 3 is kept)"
+    )
+
+
+def _cv_with_ocv(tmp_path: Path) -> ParsedFile:
+    """cv_data.dta with an open-circuit table in front, as Gamry writes it."""
+    ocv = (
+        "OCVCURVE\tTABLE\t3\n\tPt\tT\tVf\tVm\tAch\tOver\n\t#\ts\tV vs. Ref.\tV\tV\tbits\n"
+        + "".join(f"\t{i}\t0.{i + 1}\t4.9E-001\t4.9E-001\t0\t...........\n" for i in range(3))
+    )
+    src = (FIX / "cv_data.dta").read_text(encoding="utf-8")
+    return read_file(_dta(tmp_path, src.replace("CURVE1\tTABLE\n", ocv + "CURVE1\tTABLE\n")))
+
+
+def test_ocv_table_does_not_confuse_the_decimal_mark(tmp_path: Path) -> None:
+    """OCVCURVE has other columns at the same positions as CURVE."""
+    pf = _cv_with_ocv(tmp_path)
+    assert (pf.decimal, pf.ambiguities) == (".", ())
+    r = convert_parsed(pf, load_template(TEMPLATES / "gamry-dta-cv.v1.json"), file_id="x")
+    assert r.status is Status.CONVERTED
+
+
+def test_make_template_asks_for_tables_when_columns_differ(tmp_path: Path) -> None:
+    pf = _cv_with_ocv(tmp_path)
+    with pytest.raises(TemplateError, match="choose the tables to convert with --tables"):
+        template_from_file(pf, template_id="x", version=1)
+    with pytest.raises(TemplateError, match="table OCVCURVE has no column Im"):
+        template_from_file(pf, template_id="x", version=1, tables="OCVCURVE")
+    t = template_from_file(pf, template_id="x", version=1, tables="CURVE")
+    assert (t.signature.tables, t.signature.blocks) == ("CURVE", "multiple")
 
 
 # --------------------------------------------------------------------------- Demo B

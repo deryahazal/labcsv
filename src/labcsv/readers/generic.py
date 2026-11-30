@@ -18,7 +18,15 @@ from pathlib import Path
 
 from labcsv.lines import LineKind, SourceLine
 from labcsv.readers.base import Block, MetaValue, ParsedFile, RawRow
-from labcsv.sniff import Analysis, analyse, detect_delimiter, split_lines, split_row
+from labcsv.sniff import (
+    Analysis,
+    analyse,
+    detect_delimiter,
+    is_numeric_row,
+    split_lines,
+    split_row,
+    split_row_checked,
+)
 
 BLOCK_ID = "0"
 _META_SPLIT = re.compile(r"\s*[:=]\s*")
@@ -38,15 +46,32 @@ class GenericReader:
 
 
 def _meta_pair(line: str, delimiter: str) -> tuple[str, str] | None:
-    """``key: value``, ``key = value`` or ``key<delimiter>value``; key must contain a letter."""
+    """``key: value``, ``key = value`` or ``key<delimiter>value``; key must contain a letter.
+
+    The separator that comes first wins, so ``File;C:\\data\\run1.csv`` and
+    ``Start time;10:30:00`` split at the delimiter, and ``Comment: a;b`` at
+    the colon.
+    """
     text = line.strip()
-    parts = _META_SPLIT.split(text, maxsplit=1)
-    if len(parts) == 2 and _HAS_LETTER.search(parts[0]):
-        return parts[0], parts[1].strip()
-    row = split_row(text, delimiter)
-    if row and len(row) >= 2 and _HAS_LETTER.search(row[0]):
-        return row[0].strip(), delimiter.join(row[1:]).strip()
-    return None
+
+    def by_delimiter() -> tuple[str, str] | None:
+        row = split_row(text, delimiter)
+        if row and len(row) >= 2 and _HAS_LETTER.search(row[0]):
+            value = delimiter.join(row[1:]).strip()
+            return row[0].strip(), value.rstrip(delimiter).strip()
+        return None
+
+    def by_colon() -> tuple[str, str] | None:
+        parts = _META_SPLIT.split(text, maxsplit=1)
+        if len(parts) == 2 and _HAS_LETTER.search(parts[0]):
+            return parts[0], parts[1].strip()
+        return None
+
+    colon = _META_SPLIT.search(text)
+    cut = text.find(delimiter)
+    if cut != -1 and (colon is None or cut < colon.start() or text.startswith('"')):
+        return by_delimiter() or by_colon()
+    return by_colon() or by_delimiter()
 
 
 def read_analysis(path: Path, a: Analysis) -> ParsedFile:
@@ -73,6 +98,7 @@ def read_analysis(path: Path, a: Analysis) -> ParsedFile:
             warnings=tuple(warnings),
             ambiguities=a.ambiguities,
             line_ending=a.line_ending,
+            source_lines=len(lines),
         )
 
     layout = a.layout
@@ -101,28 +127,37 @@ def read_analysis(path: Path, a: Analysis) -> ParsedFile:
             source.append(SourceLine(number, raw, LineKind.HEADER, BLOCK_ID))
         elif i < table_top:
             source.append(SourceLine(number, raw, LineKind.META))
+            row = split_row(raw, delimiter)
+            if row is not None and len(row) == n_fields and is_numeric_row(row):
+                warnings.append(f"line {number}: numeric row above the header read as metadata")
             pair = _meta_pair(raw, delimiter)
             if pair is None:
                 continue
             key, value = pair
-            if key in meta:
+            if key not in meta:
+                meta[key] = MetaValue(value, number)
+            elif meta[key].value == value:
                 warnings.append(
                     f"line {number}: duplicate metadata key {key!r} "
-                    f"(first value kept, from line {meta[key].line})"
+                    f"(same value as line {meta[key].line})"
                 )
             else:
-                meta[key] = MetaValue(value, number)
+                # The values are not repeated here: they may be masked by --redact.
+                reason = (
+                    f"metadata key {key!r} repeats with a different value "
+                    f"(line {meta[key].line} is kept)"
+                )
+                source[-1] = SourceLine(number, raw, LineKind.ISSUE, None, reason)
         elif i < data_start:
             # Cannot happen by construction (only blank lines separate header
             # and data), but the accounting must stay complete regardless.
             reason = "text between header and data"
             source.append(SourceLine(number, raw, LineKind.ISSUE, BLOCK_ID, reason))
         else:
-            row = split_row(raw, delimiter)
+            row, error = split_row_checked(raw, delimiter)
             if row is None:
-                source.append(
-                    SourceLine(number, raw, LineKind.ISSUE, BLOCK_ID, "unbalanced quotes")
-                )
+                reason = error or "cannot split row"
+                source.append(SourceLine(number, raw, LineKind.ISSUE, BLOCK_ID, reason))
             elif len(row) != n_fields:
                 reason = f"expected {n_fields} fields, found {len(row)}"
                 source.append(SourceLine(number, raw, LineKind.ISSUE, BLOCK_ID, reason))

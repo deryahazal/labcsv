@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from labcsv.lines import LineKind
 from labcsv.numbers import parse_number
 from labcsv.readers.base import ParsedFile
-from labcsv.readers.generic import GenericReader
+from labcsv.readers.generic import GenericReader, _meta_pair
 
 DEMO_A = Path(__file__).resolve().parents[1] / "examples" / "demo_a"
 MICRO = chr(0xB5)
+SUP2 = chr(0xB2)
+BS = chr(92)  # backslash
 
 
 def _read_text(tmp_path: Path, text: str, encoding: str = "utf-8") -> ParsedFile:
@@ -91,10 +95,126 @@ def test_preamble_metadata_and_blank_lines(tmp_path: Path) -> None:
     assert pf.counts().is_complete()
 
 
-def test_duplicate_metadata_key_keeps_first_and_warns(tmp_path: Path) -> None:
-    pf = _read_text(tmp_path, "Sample: A\nSample: B\nt;I\n0;1\n")
+def test_duplicate_metadata_key_with_same_value_warns(tmp_path: Path) -> None:
+    pf = _read_text(tmp_path, "Sample: A\nSample: A\nt;I\n0;1\n")
     assert pf.meta["Sample"].value == "A"
     assert any("duplicate metadata key" in w for w in pf.warnings)
+    assert _kinds(pf)[:2] == ["meta", "meta"]
+
+
+def test_conflicting_metadata_key_is_an_issue(tmp_path: Path) -> None:
+    pf = _read_text(tmp_path, "Sample: A\nSample: B\nt;I\n0;1\n")
+    assert pf.meta["Sample"].value == "A"
+    assert pf.lines[1].kind is LineKind.ISSUE
+    assert (
+        pf.lines[1].reason
+        == "metadata key 'Sample' repeats with a different value (line 1 is kept)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "delimiter", "pair"),
+    [
+        (
+            "File;C:" + BS + "Users" + BS + "run1.csv",
+            ";",
+            ("File", "C:" + BS + "Users" + BS + "run1.csv"),
+        ),
+        ("Start time;10:30:00", ";", ("Start time", "10:30:00")),
+        ("Reference;Ag/AgCl (KCl: 3 M)", ";", ("Reference", "Ag/AgCl (KCl: 3 M)")),
+        ("Operator;Alice;;", ";", ("Operator", "Alice")),
+        ("Operator: Alice", ";", ("Operator", "Alice")),
+        ("Comment: a;b", ";", ("Comment", "a;b")),
+        ("Date = 2026-11-01, 10:00", ",", ("Date", "2026-11-01, 10:00")),
+        ("1;2", ";", None),
+    ],
+)
+def test_metadata_splits_at_the_first_separator(
+    line: str, delimiter: str, pair: tuple[str, str] | None
+) -> None:
+    assert _meta_pair(line, delimiter) == pair
+
+
+def test_path_metadata_keeps_its_key(tmp_path: Path) -> None:
+    pf = _read_text(tmp_path, "File;C:" + BS + "data" + BS + "run1.csv\nt;I\n0;1\n")
+    assert pf.meta["File"].value == "C:" + BS + "data" + BS + "run1.csv"
+
+
+def test_numeric_metadata_line_above_the_header(tmp_path: Path) -> None:
+    text = (
+        "Potential window,-0.5,0.5\nCycles,3,1\nt/s,E/V,I/A\n0.0,0.100,-0.0008\n0.5,0.200,-0.0004\n"
+    )
+    pf = _read_text(tmp_path, text)
+    assert _kinds(pf) == ["meta", "meta", "header", "data", "data"]
+    assert pf.block("0").columns == ("t/s", "E/V", "I/A")
+    assert pf.meta["Potential window"].value == "-0.5,0.5"
+    assert [w for w in pf.warnings if "read as metadata" in w] == [
+        "line 1: numeric row above the header read as metadata",
+        "line 2: numeric row above the header read as metadata",
+    ]
+
+
+def test_labelled_data_rows_are_not_skipped(tmp_path: Path) -> None:
+    """A table whose first column is text keeps its rows when no header follows."""
+    pf = _read_text(tmp_path, "sample,E,I\nA,0.1,0.2\nB,0.3,0.4\n")
+    assert _kinds(pf) == ["header", "data", "data"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # concatenated export: the header repeats inside the data
+        "Sample,t/s,E/V,I/A\nS1,0,3.00,0.10\nS2,1,3.10,0.10\n"
+        "Sample,t/s,E/V,I/A\nS3,2,3.20,0.10\nS4,3,3.30,0.10\n",
+        # labelled rows and a separator row, no header at the top
+        "S1,0,3.00,0.10\nS2,1,3.10,0.10\nSet two,x,y,z\nS3,2,3.20,0.10\n",
+        # ISO timestamps in front: the rows after the text row are labelled too
+        "2024-01-01T10:00,1,2\n2024-01-01T10:01,2,3\npause,x,y\n2024-01-01T10:02,3,4\n",
+    ],
+)
+def test_labelled_data_rows_are_never_turned_into_metadata(tmp_path: Path, text: str) -> None:
+    """The text rows stay in the data, where conversion reports them as not numbers."""
+    pf = _read_text(tmp_path, text)
+    assert "meta" not in _kinds(pf)
+    assert pf.block("0").rows[0].cells[0] in ("S1", "2024-01-01T10:00")
+    assert not any("read as metadata" in w for w in pf.warnings)
+
+
+@pytest.mark.parametrize("missing", ["NaN", "-", "n/a", "inf"])
+def test_missing_values_in_the_first_data_row(tmp_path: Path, missing: str) -> None:
+    pf = _read_text(tmp_path, f"t/s,E/V,I/A\n0.0,{missing},{missing}\n0.5,0.2,-0.0004\n")
+    assert pf.block("0").columns == ("t/s", "E/V", "I/A")
+    assert _kinds(pf) == ["header", "data", "data"]
+    assert pf.decimal == "."
+
+
+@pytest.mark.parametrize("unit", ["mV vs. Ag/AgCl", "V vs. Ag/AgCl (3 M KCl)", "[mV vs. SCE]"])
+def test_unit_row_with_reference(tmp_path: Path, unit: str) -> None:
+    pf = _read_text(tmp_path, f"t;E;I\ns;{unit};mA\n0;1;2\n1;2;3\n")
+    assert (pf.block("0").header_line, pf.block("0").unit_line) == (1, 2)
+    assert pf.block("0").units == ("s", unit, "mA")
+
+
+@pytest.mark.parametrize("unit", ["mA/cm2", "mA cm-2", f"{MICRO}A/cm{SUP2}"])
+def test_unit_row_with_current_density(tmp_path: Path, unit: str) -> None:
+    pf = _read_text(tmp_path, f"t;E;j\ns;V;{unit}\n0;1;2\n1;2;3\n")
+    assert pf.block("0").units == ("s", "V", unit)
+
+
+def test_overlong_field_is_not_called_unbalanced_quotes(tmp_path: Path) -> None:
+    pf = _read_text(tmp_path, "t;E;I\n0;1;2\n" + "x" * 140000 + ";1;2\n1;2;3\n")
+    assert pf.lines[2].kind is LineKind.ISSUE
+    assert pf.lines[2].reason is not None
+    assert pf.lines[2].reason.startswith("cannot split row: field larger than field limit")
+
+
+def test_counts_catch_a_skipped_line(tmp_path: Path) -> None:
+    pf = _read_text(tmp_path, "t;I\n0;1\n1;2\n")
+    assert pf.counts().is_complete()
+    skipped = replace(pf, lines=pf.lines[:-1])
+    assert not skipped.counts().is_complete()
+    renumbered = replace(pf, lines=(pf.lines[0], pf.lines[2]), source_lines=None)
+    assert not renumbered.counts().is_complete()
 
 
 def test_duplicate_column_names_give_no_block(tmp_path: Path) -> None:

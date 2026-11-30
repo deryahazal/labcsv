@@ -147,7 +147,9 @@ def template_from_dict(data: Any, source: str = "template") -> Template:
     if p:
         raise TemplateError(p, source)
 
-    if data["labcsv_template"] != TEMPLATE_FORMAT_VERSION:
+    marker = data["labcsv_template"]
+    # type() and not isinstance(): true and 1.0 are not the format version 1
+    if type(marker) is not int or marker != TEMPLATE_FORMAT_VERSION:
         p.append(f"labcsv_template must be {TEMPLATE_FORMAT_VERSION}")
     tid = data["id"]
     if not (isinstance(tid, str) and _ID.fullmatch(tid)):
@@ -170,6 +172,11 @@ def template_from_dict(data: Any, source: str = "template") -> Template:
         per_file = []
     elif len(set(per_file)) != len(per_file):
         p.append("per_file_required has duplicates")
+    for name in sorted(set(per_file) & set(conditions)):
+        p.append(
+            f"conditions.{name}: also in per_file_required; a template value "
+            "cannot stand in for a value each file must supply"
+        )
 
     if p or signature is None:
         raise TemplateError(p or ["invalid signature"], source)
@@ -501,11 +508,26 @@ def template_from_file(
     if not blocks:
         raise TemplateError([f"no table to build a template from (tables={tables!r})"])
     first = blocks[0]
+    if len({b.columns for b in blocks}) > 1:
+        names = ", ".join(b.id for b in blocks)
+        raise TemplateError(
+            [
+                f"the tables {names} do not all have the same columns; "
+                "choose the tables to convert with --tables NAME (e.g. --tables CURVE)"
+            ]
+        )
     if mapping is None or not mapping:
-        if pf.reader == "gamry_dta":
-            mapping = {t: c for t, c in GAMRY_DEFAULT_MAP.items() if c in first.columns}
-        else:
+        if pf.reader != "gamry_dta":
             raise TemplateError(["map the columns with --map TARGET=COLUMN"])
+        mapping = {t: c for t, c in GAMRY_DEFAULT_MAP.items() if c in first.columns}
+        absent = [f"{c} ({t})" for t, c in GAMRY_DEFAULT_MAP.items() if c not in first.columns]
+        if absent:
+            raise TemplateError(
+                [
+                    f"table {first.id} has no column {', '.join(absent)}; "
+                    "choose another table with --tables or map the columns with --map"
+                ]
+            )
     units = units or {}
     row = dict(zip(first.columns, first.units, strict=True)) if first.units else {}
 
@@ -513,6 +535,9 @@ def template_from_file(
     fields: dict[str, dict[str, str]] = {}
     for target, column in mapping.items():
         unit = units.get(target)
+        if column not in first.columns:
+            problems.append(f"--map {target}: no column {column!r} in table {first.id}")
+            continue
         if unit is None and row.get(column):
             unit = split_reference(row[column] or "")[0]
         if unit is None:

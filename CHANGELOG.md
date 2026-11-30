@@ -86,3 +86,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or comma decimal marks.
 - Hypothesis profiles: no per-example deadline; `HYPOTHESIS_PROFILE=ci` runs
   500 examples per property in CI.
+
+### Fixed
+- A column name with a reference electrode (`E/mV vs. SCE`, `E/mV vs. Ag/AgCl`,
+  `E vs. SCE [mV]`, `E vs. SCE / mV`) is checked against the field unit; before, unit `V` was accepted and values
+  came out 1000 times too large.
+- A file whose decimal mark nobody decides (mixed `1.5` and `2,5`, or only
+  `1,234`-like values) is `needs_review`; cells are no longer read each with
+  its own mark.
+- Output names never collide (`a.csv`, `a.tsv`, `a.csv.txt`, a source named
+  `Summary`): a taken name gets `~2`, `~3`, ...; an error record never
+  replaces another file's record. Sources are sorted the same way on every
+  platform.
+- `--redact` also masks conditions, conflicts, problems, warnings, error
+  records and `summary.csv`. Paths are masked whole, also with spaces; line
+  numbers, column names and numbers in messages stay readable.
+- Generic metadata lines split at the first separator: `File;C:\data\run.csv`
+  and `Start time;10:30:00` keep their keys.
+- A repeated Gamry table name, and a metadata key repeated with a different
+  value, are issue lines (`needs_review`) instead of warnings. Note: a file
+  with lines such as `Channel;1;...` and `Channel;2;...` now needs review,
+  because both lines use the key `Channel`.
+- Labelled numeric rows above the header (`Potential window,-0.5,0.5`) are
+  metadata, with a warning per row; this applies only when no header sits
+  above them and the rows under the real header are not labelled, so a
+  `Sample` column or a repeated header never hides data rows; a first data row with `NaN` or `-` is no longer taken as the
+  header; unit rows such as `mV vs. Ag/AgCl` and `mA/cm2` are recognised (a
+  reference only after a potential unit, so `A vs B` is not a unit row);
+  `NaN` cells no longer block decimal-mark detection.
+- Gamry files are recognised with CR line endings or a leading blank line;
+  decimal-mark detection compares columns within each table (`OCVCURVE`);
+  a row or note count such as a superscript digit no longer crashes the reader.
+- A template condition no longer satisfies `per_file_required`; a template
+  that lists a name in both is rejected. `"labcsv_template": true` or `1.0`
+  is rejected.
+- `convert` with `--out` below a file exits with code 2 and a message.
+- Line counts compare against the number of source lines, so a skipped line
+  is caught. CSV errors other than broken quotes are named.
+- `make-template` asks for `--tables` when tables have different columns.
+- Docs: exit codes in `--help`, `decimal: null` in the template format. The
+  version is written once (`__init__.py`); a test keeps `CITATION.cff` in
+  step. The new-export issue template uses an existing label.

@@ -1,7 +1,8 @@
 """Command line interface: labcsv inspect | make-template | check | convert.
 
-Exit codes: 0 everything clear, 1 something needs review (ambiguity, issue
-line, warning, unsupported file), 2 error.
+Exit codes: 0 everything clear; 1 something needs review (inspect: an
+ambiguity, issue line, warning or no table; make-template, check and convert:
+a file that is not converted); 2 error.
 """
 
 from __future__ import annotations
@@ -212,6 +213,8 @@ def _convert(args: argparse.Namespace, out: TextIO) -> int:
         )
     except OutputNotEmpty as exc:
         return _error("convert", str(exc))
+    except OSError as exc:  # e.g. --out below a file, or a full disk
+        return _error("convert", f"cannot write to {out_dir}: {exc}")
 
     width = max((len(s.value) for s in Status), default=0)
     for o in report.outcomes:

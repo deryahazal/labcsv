@@ -29,12 +29,22 @@ that a truncated file can be detected.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from labcsv.lines import LineKind, SourceLine
 from labcsv.readers.base import Block, MetaValue, ParsedFile, RawRow
-from labcsv.sniff import decode_bytes, detect_decimal, is_numeric_row, split_lines
+from labcsv.sniff import (
+    decide_decimal,
+    decode_bytes,
+    is_numeric_row,
+    numeric_cells,
+    split_lines,
+)
+
+# ASCII digits only: str.isdigit() also accepts superscript two, which int() rejects.
+_COUNT = re.compile(r"[0-9]+")
 
 SIGNATURE_LINE = "EXPLAIN"
 _TAB = "\t"
@@ -53,10 +63,16 @@ class _Table:
     line_indexes: list[int] = field(default_factory=list)  # indexes into source lines
 
 
-def _table_start(fields: list[str]) -> tuple[str, int | None] | None:
+def _count(text: str) -> int | None:
+    text = text.strip()
+    return int(text) if _COUNT.fullmatch(text) else None
+
+
+def _table_start(fields: list[str]) -> tuple[str, int | None, str] | None:
+    """``(name, declared rows, declared text)`` for a ``NAME<TAB>TABLE[<TAB>n]`` line."""
     if len(fields) >= 2 and fields[0] and fields[1].strip() == "TABLE":
         declared = fields[2].strip() if len(fields) >= 3 else ""
-        return fields[0].strip(), int(declared) if declared.isdigit() else None
+        return fields[0].strip(), _count(declared), declared
     return None
 
 
@@ -64,7 +80,9 @@ class GamryDtaReader:
     name = "gamry_dta"
 
     def can_read(self, head: str) -> bool:
-        first = head.lstrip(chr(0xFEFF)).split("\n", 1)[0].strip()
+        """The first non-blank line is ``EXPLAIN``, whatever the line endings."""
+        lines, _ = split_lines(head.lstrip(chr(0xFEFF)))
+        first = next((ln.strip() for ln in lines if ln.strip()), "")
         return first == SIGNATURE_LINE
 
     def read(self, path: Path) -> ParsedFile:
@@ -78,6 +96,7 @@ class GamryDtaReader:
         meta: dict[str, MetaValue] = {}
         blocks: list[Block] = []
         table: _Table | None = None
+        table_starts: dict[str, int] = {}  # table name -> line of its first start
         notes_left = 0
 
         def add(
@@ -154,11 +173,21 @@ class GamryDtaReader:
             close()
             start = _table_start(fields)
             if start is not None:
-                if any(b.id == start[0] for b in blocks):
-                    warnings.append(f"line {number}: table name {start[0]!r} repeats")
-                table = _Table(name=start[0], declared_rows=start[1])
+                name, declared, declared_text = start
+                if declared_text and declared is None:
+                    warnings.append(
+                        f"line {number}: table {name} row count {declared_text!r} "
+                        "is not a number; the row count is not checked"
+                    )
+                table = _Table(name=name, declared_rows=declared)
                 table.line_indexes.append(len(source))
-                add(number, raw, LineKind.HEADER, start[0])
+                first = table_starts.setdefault(name, number)
+                if first != number:
+                    # Two tables with one name would share one measurement id.
+                    reason = f"table name {name!r} repeats (first at line {first})"
+                    add(number, raw, LineKind.ISSUE, name, reason)
+                else:
+                    add(number, raw, LineKind.HEADER, name)
             elif raw.startswith(_TAB):
                 add(number, raw, LineKind.ISSUE, reason="indented line outside a table")
             else:
@@ -170,19 +199,34 @@ class GamryDtaReader:
                     value = fields[1].strip()
                 else:
                     value = ""
-                if len(fields) >= 3 and fields[1].strip() == "NOTES" and value.isdigit():
-                    notes_left = int(value)
+                if len(fields) >= 3 and fields[1].strip() == "NOTES":
+                    count = _count(value)
+                    if count is None:
+                        warnings.append(f"line {number}: NOTES count {value!r} is not a number")
+                    else:
+                        notes_left = count
                 if key and key != SIGNATURE_LINE:
-                    if key in meta:
+                    if key not in meta:
+                        meta[key] = MetaValue(value, number)
+                    elif meta[key].value == value:
                         warnings.append(f"line {number}: duplicate parameter {key!r}")
                     else:
-                        meta[key] = MetaValue(value, number)
+                        # The values are not repeated here: they may be masked by --redact.
+                        reason = (
+                            f"parameter {key!r} repeats with a different value "
+                            f"(line {meta[key].line} is kept)"
+                        )
+                        source[-1] = _as_issue(source[-1], reason)
         close()
 
         if notes_left > 0:
             warnings.append(f"file ends {notes_left} note line(s) early")
 
-        decimal, ambiguities = detect_decimal([r.cells for b in blocks for r in b.rows])
+        # Columns are compared within each table only: OCVCURVE and CURVE have
+        # different columns at the same positions.
+        decimal, ambiguities = decide_decimal(
+            [c for b in blocks for c in numeric_cells([r.cells for r in b.rows])]
+        )
         if not blocks:
             warnings.append("no data table found")
         return ParsedFile(
@@ -198,6 +242,7 @@ class GamryDtaReader:
             warnings=tuple(warnings),
             ambiguities=tuple(ambiguities),
             line_ending=ending,
+            source_lines=len(lines),
         )
 
 

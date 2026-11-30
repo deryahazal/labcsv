@@ -5,7 +5,10 @@
   ``error`` record for that file);
 - sources are only read; nothing next to them is changed;
 - outputs keep the source's relative folder; two sources that would map to
-  the same output name both keep their full file name instead;
+  the same output name both keep their full file name instead, and a name
+  that is still taken gets ``~2``, ``~3``, ... (see ``plan_outputs``);
+- with ``redact``, identifying values are masked in the provenance records
+  and in ``summary.csv``;
 - each output is written to ``.staging/`` first and moved into place only
   after it has been written completely.
 
@@ -22,12 +25,20 @@ import os
 import shutil
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import chain, count
 from pathlib import Path
 
 from labcsv.convert import Status, convert_parsed, write_standard_csv
 from labcsv.numbers import DecimalMark
-from labcsv.provenance import build_record, dumps, error_record, sha256_file
+from labcsv.provenance import (
+    Redactor,
+    build_record,
+    dumps,
+    error_record,
+    redactor_for,
+    sha256_file,
+)
 from labcsv.readers import read_file
 from labcsv.template import Template
 
@@ -58,7 +69,7 @@ class FileOutcome:
     points: int
     problems: tuple[str, ...]
     output: Path | None  # relative to the output folder
-    provenance: Path  # relative to the output folder
+    provenance: Path | None  # relative to the output folder; None if it could not be written
 
 
 @dataclass(frozen=True)
@@ -70,12 +81,16 @@ class BatchReport:
 
 
 def collect_sources(path: Path, out_dir: Path | None = None) -> tuple[Path, list[Path]]:
-    """Return ``(root, files)``; hidden files and the output folder are skipped."""
+    """Return ``(root, files)``; hidden files and the output folder are skipped.
+
+    Files are sorted by their relative path in code-point order, the same on
+    every platform (Windows paths would otherwise sort ignoring case).
+    """
     if path.is_file():
         return path.parent, [path]
     out_resolved = out_dir.resolve() if out_dir is not None else None
     files = []
-    for p in sorted(path.rglob("*")):
+    for p in sorted(path.rglob("*"), key=lambda q: q.relative_to(path).as_posix()):
         rel = p.relative_to(path)
         if any(part.startswith(".") for part in rel.parts) or not p.is_file():
             continue
@@ -87,16 +102,42 @@ def collect_sources(path: Path, out_dir: Path | None = None) -> tuple[Path, list
     return path, files
 
 
+def _key(path: Path) -> str:
+    # Windows and macOS file systems ignore case: Run.csv and run.csv collide.
+    return path.as_posix().casefold()
+
+
+def _output_names(stem: Path) -> tuple[str, str]:
+    return (
+        _key(stem.parent / (stem.name + ".csv")),
+        _key(stem.parent / (stem.name + ".provenance.json")),
+    )
+
+
 def plan_outputs(relatives: list[Path]) -> dict[Path, Path]:
-    """Map each relative source to an output stem without collisions."""
+    """Map each relative source to an output stem; no two outputs share a name.
+
+    ``a/run1.DTA`` -> ``a/run1``. Sources that would share a stem keep their
+    full file name (``run.csv``, ``run.DTA``). Any name that is still taken,
+    by another output, by ``summary.csv`` or by a folder, gets ``~2``,
+    ``~3``, ... appended. Planning follows the order of ``relatives``.
+    """
     stems = {r: r.with_suffix("") for r in relatives}
-    clashes = Counter(str(s).casefold() for s in stems.values())
-    reserved = Path(SUMMARY).stem.casefold()  # "summary.csv" belongs to the run
+    clashes = Counter(_key(s) for s in stems.values())
+    taken = {_key(Path(SUMMARY)), _key(Path(STAGING))}
+    taken |= {_key(parent) for r in relatives for parent in r.parents if parent != Path()}
 
-    def keeps_full_name(stem: Path) -> bool:
-        return clashes[str(stem).casefold()] > 1 or str(stem).casefold() == reserved
+    def free(stem: Path) -> bool:
+        return not any(name in taken for name in _output_names(stem))
 
-    return {r: (r if keeps_full_name(s) else s) for r, s in stems.items()}
+    plan: dict[Path, Path] = {}
+    for r in relatives:
+        base = stems[r] if clashes[_key(stems[r])] == 1 else r
+        numbered = (r.with_name(f"{r.name}~{n}") for n in count(2))
+        stem = next(c for c in chain([base, r], numbered) if free(c))
+        taken.update(_output_names(stem))
+        plan[r] = stem
+    return plan
 
 
 def _prepare_out_dir(out_dir: Path) -> None:
@@ -108,11 +149,14 @@ def _prepare_out_dir(out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
 
-def _publish(staged: Path, final: Path) -> None:
-    final.parent.mkdir(parents=True, exist_ok=True)
-    if final.exists():
-        raise FileExistsError(final)
-    os.replace(staged, final)
+def _publish(pairs: list[tuple[Path, Path]]) -> None:
+    """Move staged files into place; nothing moves if any target exists."""
+    for _, final in pairs:
+        if final.exists():
+            raise FileExistsError(final)
+    for staged, final in pairs:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, final)
 
 
 def convert_path(
@@ -202,33 +246,46 @@ def _convert_one(
             created_utc=created,
         )
         staged_json.write_text(dumps(record), encoding="utf-8", newline="\n")
+        pairs = [(staged_json, out_dir / json_rel)]
         if output_rel is not None:
-            _publish(staged_csv, out_dir / csv_rel)
-        _publish(staged_json, out_dir / json_rel)
+            pairs.insert(0, (staged_csv, out_dir / csv_rel))
+        _publish(pairs)
+        shown = result.problems
+        if redact:
+            # Only the reason is masked; line and column stay readable.
+            r = redactor_for(pf, result)
+            shown = tuple(replace(p, reason=r.text(p.reason)) for p in shown)
+        problems = tuple(p.describe() for p in shown)
         return FileOutcome(
             rel,
             result.status,
             pf.reader,
             len(result.points) if result.status is Status.CONVERTED else 0,
-            tuple(p.describe() for p in result.problems),
+            problems,
             output_rel,
             json_rel,
         )
     except Exception as exc:  # one file must never stop the batch
         message = f"{type(exc).__name__}: {exc}"
+        if redact:
+            message = Redactor().text(message)
         record = error_record(
             template=template,
             source_relative=rel,
             source_sha256=source_sha,
             message=message,
             created_utc=created,
+            redact=redact,
         )
         staged_csv.unlink(missing_ok=True)
+        staged_json.unlink(missing_ok=True)
         final_json = out_dir / json_rel
-        final_json.parent.mkdir(parents=True, exist_ok=True)
-        if not final_json.exists():
+        written: Path | None = None
+        if not final_json.exists():  # never replace another file's record
+            final_json.parent.mkdir(parents=True, exist_ok=True)
             final_json.write_text(dumps(record), encoding="utf-8", newline="\n")
-        return FileOutcome(rel, Status.ERROR, None, 0, (message,), None, json_rel)
+            written = json_rel
+        return FileOutcome(rel, Status.ERROR, None, 0, (message,), None, written)
 
 
 def _posix(path: Path | None) -> str:

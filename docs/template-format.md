@@ -34,12 +34,12 @@ they can be reused on later files with the same export layout.
 
 | Key | Rule |
 |---|---|
-| `labcsv_template` | must be `1` |
+| `labcsv_template` | must be the integer `1` (not `true`, not `1.0`) |
 | `id` | 1–64 letters, digits, `-`, `_`; starts with a letter or digit |
 | `version` | integer ≥ 1; the file is named `<id>.v<version>.json` |
 | `profile` | `electrochemistry` (v0.1) |
 | `signature.delimiter` | `","`, `";"` or `"\t"` |
-| `signature.decimal` | `"."`, `","` or `null` (integers only) |
+| `signature.decimal` | `"."`, `","` or `null` (each file decides, or `--decimal`; a file that does not decide is `needs_review`) |
 | `signature.header` | column names exactly as in the file, no duplicates |
 | `signature.unit_row` | `null`, or one unit string (or `null`) per header column |
 | `signature.blocks` | `"single"` or `"multiple"` |
@@ -47,7 +47,7 @@ they can be reused on later files with the same export layout.
 | `data_start` | `"after_header"` (optional) |
 | `fields` | target field → `{"source": <column>, "unit": <unit>}` |
 | `conditions` | name → `{"value": <string>, "origin": "template", "from_file": <metadata key>}`; `origin` and `from_file` optional (see below) |
-| `per_file_required` | values that must come from each file or `--set` (optional) |
+| `per_file_required` | values that must come from each file or `--set` (optional); a name here must not also be a condition |
 
 Unknown keys anywhere are rejected. All problems are reported at once.
 
@@ -69,6 +69,9 @@ Conversions are exact (`Decimal`); a conversion that would need rounding fails.
 - A column may be mapped to only one field.
 - If a column name carries a known unit (`t/ms`, `I [mA]`, `I (mA)`,
   `I in mA`), the field unit must be the same. `I/mA` with unit `A` is rejected.
+  A reference electrode after the unit is not part of it: `E/mV vs. Ag/AgCl`
+  and `E [mV vs. SCE]` name `mV`, so unit `V` is rejected.
+- A name may not be both a condition and in `per_file_required`.
 - If `unit_row` gives a unit for a mapped column, the field unit must match it.
   A reference electrode in the unit row (`V vs. Ref.`) is not part of the unit.
 

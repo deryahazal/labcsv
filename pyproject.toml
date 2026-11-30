@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "labcsv"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "Convert instrument text exports into a standard, unit-checked table and trace every value back to its source line."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,6 +27,11 @@ crosscheck = ["gamry-parser>=1.1,<2"]
 
 [project.scripts]
 labcsv = "labcsv.cli:main"
+
+# The version is written once, in src/labcsv/__init__.py; CITATION.cff is
+# checked against it by tests/test_smoke.py.
+[tool.hatch.version]
+path = "src/labcsv/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/labcsv"]

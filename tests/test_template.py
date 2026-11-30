@@ -119,6 +119,9 @@ _DELETE = object()
     ("path", "value", "message"),
     [
         (["labcsv_template"], 2, "labcsv_template must be 1"),
+        (["labcsv_template"], True, "labcsv_template must be 1"),
+        (["labcsv_template"], 1.0, "labcsv_template must be 1"),
+        (["per_file_required"], ["reference_electrode"], "also in per_file_required"),
         (["id"], "Bad ID", "id must be"),
         (["version"], 0, "version must be"),
         (["version"], True, "version must be"),
@@ -160,6 +163,19 @@ def test_unit_row_must_agree_with_fields(raw: dict[str, Any]) -> None:
         "current_A": {"source": "I", "unit": "mA"},  # unit row says uA
     }
     assert any("unit row gives" in p for p in _problems(raw))
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["E/mV vs. SCE", "E/mV vs. Ag/AgCl", "E [mV vs. SCE]", "E vs. SCE [mV]", "E vs. SCE / mV"],
+)
+def test_header_unit_with_reference_must_agree(raw: dict[str, Any], column: str) -> None:
+    """A unit followed by a reference is still checked: V here would be 1000x wrong."""
+    raw["signature"]["header"] = ["t/ms", column, "I/mA"]
+    raw["fields"]["potential_V"] = {"source": column, "unit": "V"}
+    assert any("names unit 'mV' but unit is 'V'" in p for p in _problems(raw))
+    raw["fields"]["potential_V"]["unit"] = "mV"
+    assert template_from_dict(raw).field("potential_V").unit == "mV"  # type: ignore[union-attr]
 
 
 def test_all_problems_are_reported_at_once(raw: dict[str, Any]) -> None:

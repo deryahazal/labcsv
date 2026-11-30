@@ -152,8 +152,27 @@ def test_undecided_decimal_makes_ambiguous_cells_problems(tmp_path: Path) -> Non
     r = _convert(tmp_path, AMBIGUOUS, _template(signature={"decimal": None}))
     assert r.status is Status.NEEDS_REVIEW
     assert r.decimal is None
-    assert all("ambiguous" in p.reason for p in r.problems)
-    assert len(r.problems) == 2
+    reasons = [p.describe() for p in r.problems]
+    assert "thousands separator (use --decimal)" in reasons[0]
+    assert [p.line for p in r.problems[1:]] == [2, 3]
+    assert all("decimal mark not decided" in p.reason for p in r.problems[1:])
+
+
+def test_mixed_decimal_marks_are_not_read_cell_by_cell(tmp_path: Path) -> None:
+    """``1.5`` and ``2,5`` in one file: inspect says undecided, so convert must too."""
+    text = "t/s;E/V;I/mA\n0;1.5;1\n1;2,5;2\n"
+    r = _convert(tmp_path, text, _template(signature={"decimal": None}))
+    assert r.status is Status.NEEDS_REVIEW
+    assert r.decimal is None
+    assert any("single decimal mark" in p.reason for p in r.problems)
+    assert {p.line for p in r.problems if "not decided" in p.reason} == {2, 3}
+    assert all(p.values["potential_V"] is None for p in r.points)
+
+
+def test_integer_only_file_needs_no_decimal_mark(tmp_path: Path) -> None:
+    r = _convert(tmp_path, "t/s;E/V;I/mA\n0;1;1\n1;2;2\n", _template(signature={"decimal": None}))
+    assert r.status is Status.CONVERTED
+    assert r.decimal is None
 
 
 def test_user_decimal_override_is_recorded(tmp_path: Path) -> None:
@@ -190,6 +209,13 @@ def test_per_file_value_from_user(tmp_path: Path) -> None:
     assert given_value.status is Status.CONVERTED
     assert given_value.conditions["sample_id"].value == "S12"
     assert given_value.conditions["sample_id"].origin == "user"
+
+
+def test_per_file_value_from_the_file(tmp_path: Path) -> None:
+    t = _template(per_file_required=["sample_id"])
+    r = _convert(tmp_path, "sample_id: S7\nt/s;E/V;I/mA\n0;0,1;1\n", t)
+    assert r.status is Status.CONVERTED
+    assert (r.conditions["sample_id"].value, r.conditions["sample_id"].origin) == ("S7", "file")
 
 
 # --------------------------------------------------------------------------- output

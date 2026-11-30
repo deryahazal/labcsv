@@ -12,8 +12,9 @@ import pytest
 
 from labcsv import batch, cli
 from labcsv.batch import OutputNotEmpty, convert_path, plan_outputs
-from labcsv.convert import Status
-from labcsv.provenance import REDACTED, sha256_file
+from labcsv.convert import ConditionValue, Status
+from labcsv.provenance import REDACTED, Redactor, sha256_file
+from labcsv.readers.base import MetaValue
 from labcsv.template import Template, load_template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +192,138 @@ def test_plan_outputs_avoids_collisions() -> None:
     }
 
 
+def _all_outputs(plan: dict[Path, Path]) -> list[str]:
+    names = []
+    for stem in plan.values():
+        for suffix in (".csv", ".provenance.json"):
+            names.append((stem.parent / (stem.name + suffix)).as_posix().casefold())
+    return names
+
+
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        (
+            ["a.csv", "a.csv.txt", "a.tsv"],
+            {"a.csv": "a.csv", "a.csv.txt": "a.csv.txt", "a.tsv": "a.tsv"},
+        ),
+        (["Summary", "x.csv"], {"Summary": "Summary~2", "x.csv": "x"}),
+        (["b.csv/run.csv", "b.txt"], {"b.csv/run.csv": "b.csv/run", "b.txt": "b.txt"}),
+        (["Run.csv", "run.DTA"], {"Run.csv": "Run.csv", "run.DTA": "run.DTA"}),
+    ],
+)
+def test_plan_outputs_never_shares_a_name(sources: list[str], expected: dict[str, str]) -> None:
+    plan = plan_outputs([Path(s) for s in sources])
+    assert {k.as_posix(): v.as_posix() for k, v in plan.items()} == expected
+    names = [*_all_outputs(plan), "summary.csv"]
+    assert len(names) == len(set(names))
+
+
+def test_colliding_names_each_get_their_own_record(tmp_path: Path, ec_template: Template) -> None:
+    src = tmp_path / "in"
+    src.mkdir()
+    for name in ("a.csv", "a.tsv", "a.csv.txt", "Summary"):
+        shutil.copy(DEMO_A / "run1_semicolon.csv", src / name)
+    out = tmp_path / "out"
+    report = convert_path(src, ec_template, out)
+    assert [o.status for o in report.outcomes] == [Status.CONVERTED] * 4
+    for o in report.outcomes:
+        assert o.provenance is not None
+        rec = _json(out / o.provenance)
+        assert rec["source"]["path_relative"] == o.source.as_posix()
+        assert rec["output"]["path_relative"] == o.output.as_posix()  # type: ignore[union-attr]
+    with (out / "summary.csv").open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [r["source"] for r in rows] == ["Summary", "a.csv", "a.csv.txt", "a.tsv"]
+
+
+def test_redaction_reaches_conditions_problems_and_summary(
+    tmp_path: Path, ec_template: Template
+) -> None:
+    src = tmp_path / "in"
+    src.mkdir()
+    text = (
+        "Operator: Jane Doe\nFile;C:\\Users\\jane\\run1.csv\n"
+        "t/ms;E/mV;I/mA\n0;100;-0,800\n500;200;-0,400\n"
+    )
+    (src / "run1.csv").write_bytes(text.encode("utf-8"))
+    out = tmp_path / "out"
+    report = convert_path(src, ec_template, out, user_values={"Operator": "John Roe"}, redact=True)
+    (outcome,) = report.outcomes
+    assert outcome.status is Status.NEEDS_REVIEW  # file and user disagree
+    written = (out / "run1.provenance.json").read_text(encoding="utf-8")
+    written += (out / "summary.csv").read_text(encoding="utf-8")
+    for secret in ("Jane", "John", "Users", "jane"):
+        assert secret not in written, secret
+    rec = _json(out / "run1.provenance.json")
+    assert rec["metadata"]["File"]["value"] == REDACTED
+    assert [c["value"] for c in rec["conflicts"]["Operator"]] == [REDACTED, REDACTED]
+    assert "conflicting values for 'Operator'" in rec["problems"][0]["reason"]
+
+
+BS = chr(92)  # backslash
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # a quoted path with spaces is masked up to its closing quote
+        (
+            "Permission denied: 'C:"
+            + BS
+            + "Users"
+            + BS
+            + "x"
+            + BS
+            + "OneDrive - Acme"
+            + BS
+            + "a.csv'",
+            "Permission denied: '[redacted]'",
+        ),
+        (
+            "cannot open C:" + BS + "Users" + BS + "Jane Doe" + BS + "run.csv",
+            "cannot open [redacted]",
+        ),
+        ("cannot open /home/alice/My Data/run.csv", "cannot open [redacted]"),
+        # not paths
+        ("unit mA/cm2/s and V vs. Ag/AgCl/KCl", "unit mA/cm2/s and V vs. Ag/AgCl/KCl"),
+        # a numeric serial does not mask line numbers or parts of numbers
+        ("'1.2024x': not a number", "'1.2024x': not a number"),
+        ("table CURVE declares 1000 rows", "table CURVE declares 1000 rows"),
+        # quoted and whole-word values are masked
+        (
+            "conflicting values for 'x': file='Jane Doe'",
+            "conflicting values for 'x': file='[redacted]'",
+        ),
+        ("measured by Jane Doe today", "measured by [redacted] today"),
+    ],
+)
+def test_redactor_text(text: str, expected: str) -> None:
+    meta = {
+        "Serial number": MetaValue("2024", 1),
+        "PSTATSERIALNO": MetaValue("1000", 2),
+        "Operator": MetaValue("Jane Doe", 3),
+    }
+    assert Redactor(meta).text(text) == expected
+
+
+def test_redactor_masks_conditions_by_name_not_by_value() -> None:
+    r = Redactor({"PSTATMODEL": MetaValue("1", 1)})
+    convention = ConditionValue("1", "file", 5, "CONVENTION")
+    assert r.condition("gamry_current_convention", convention) == convention
+    operator = ConditionValue("Jane", "user")
+    assert r.condition("operator", operator).value == REDACTED
+
+
+def test_redacted_summary_keeps_line_and_column(tmp_path: Path, ec_template: Template) -> None:
+    src = tmp_path / "in"
+    src.mkdir()
+    text = "Operator: A\nSerial;1000\nt/ms;E/mV;I/mA\n0;100;x\n500;200;-0,400\n"
+    (src / "r.csv").write_bytes(text.encode("utf-8"))
+    report = convert_path(src, ec_template, tmp_path / "out", redact=True)
+    assert report.outcomes[0].problems[0].startswith("line 4, column 'I/mA': ")
+
+
 def test_gamry_redaction(tmp_path: Path) -> None:
     src = tmp_path / "in"
     src.mkdir()
@@ -288,6 +421,24 @@ def test_cli_convert_exit_codes(
         )
         == cli.EXIT_ERROR
     )
+
+
+def test_cli_convert_out_below_a_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    blocker = tmp_path / "file.txt"
+    blocker.write_text("x", encoding="utf-8")
+    tpl = str(TEMPLATES / "ec-semicolon-ms-mV-mA.v1.json")
+    code = cli.main(
+        [
+            "convert",
+            str(DEMO_A / "run1_semicolon.csv"),
+            "--template",
+            tpl,
+            "--out",
+            str(blocker / "out"),
+        ]
+    )
+    assert code == cli.EXIT_ERROR
+    assert "labcsv convert: cannot write to" in capsys.readouterr().err
 
 
 def test_cli_convert_rejects_invalid_template(tmp_path: Path) -> None:

@@ -6,8 +6,10 @@ factors, the conditions and their origin, line and table counts, problems and
 warnings. With the same input and settings, every field except
 ``created_utc`` is identical between runs.
 
-With ``redact=True`` file metadata that can identify people, places or
-instruments (operator names, serial numbers, absolute paths) is masked.
+With ``redact=True`` values that can identify people, places or instruments
+(operator names, serial numbers, absolute paths) are masked wherever they
+appear: metadata, conditions, conflicts, problems, warnings, and (in
+``labcsv.batch``) the summary.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -30,6 +33,74 @@ REDACTED = "[redacted]"
 _SENSITIVE_KEY = re.compile(r"SERIAL|OPERATOR|USER|AUTHOR|OWNER|PSTAT|COMPUTER|HOST", re.I)
 # Values that look like absolute paths: C:\..., \\server\..., /home/...
 _ABSOLUTE_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
+# Absolute paths inside free text (problem messages, exception text). A path
+# may contain spaces ("C:\Users\Jane Doe\..."), so a quoted path is masked up
+# to its closing quote and an unquoted one up to the next quote or line end.
+_PATH_START = r"(?:(?<![\w])[A-Za-z]:[\\/]|\\\\|(?<![\w.])/(?:[^\s/'\"]+/)+)"
+_PATH_IN_TEXT = re.compile(
+    rf"'{_PATH_START}[^'\n]*'"
+    rf"|\"{_PATH_START}[^\"\n]*\""
+    rf"|{_PATH_START}[^'\"\n]*"
+)
+# Values masked even where they appear unquoted: long enough and not just a
+# number, so that "line 1000" or "1.2024" survive a serial number 1000 or 2024.
+_MIN_BARE = 4
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+
+class Redactor:
+    """Masks identifying values everywhere they occur, not only in ``metadata``.
+
+    The values come from sensitive metadata keys, values that are absolute
+    paths, and conditions whose name or file key is sensitive (``--set
+    operator=...``). Free text (problems, warnings, the summary) is masked by
+    value, and absolute paths in it are masked by pattern.
+    """
+
+    def __init__(
+        self,
+        meta: Mapping[str, MetaValue] | None = None,
+        conditions: Mapping[str, ConditionValue] | None = None,
+        conflicts: Mapping[str, tuple[ConditionValue, ...]] | None = None,
+    ) -> None:
+        values = {mv.value.strip() for k, mv in (meta or {}).items() if self._hides(k, mv.value)}
+        for name, c in (conditions or {}).items():
+            if self.sensitive_condition(name, c):
+                values.add(c.value.strip())
+        for name, cs in (conflicts or {}).items():
+            values.update(c.value.strip() for c in cs if self.sensitive_condition(name, c))
+        values.discard("")
+        self.values = sorted(values, key=len, reverse=True)
+
+    @staticmethod
+    def _hides(key: str, value: str) -> bool:
+        return bool(_SENSITIVE_KEY.search(key) or _ABSOLUTE_PATH.match(value.strip()))
+
+    def sensitive_condition(self, name: str, c: ConditionValue) -> bool:
+        return self._hides(name, c.value) or bool(c.file_key and _SENSITIVE_KEY.search(c.file_key))
+
+    def text(self, text: str) -> str:
+        """Mask sensitive values (quoted, or as whole tokens) and absolute paths."""
+        for v in self.values:
+            text = text.replace(repr(v), repr(REDACTED))
+            if len(v) >= _MIN_BARE and _HAS_LETTER.search(v):
+                text = re.sub(rf"(?<![\w.]){re.escape(v)}(?![\w.])", REDACTED, text)
+        return _PATH_IN_TEXT.sub(_mask_path, text)
+
+    def condition(self, name: str, c: ConditionValue) -> ConditionValue:
+        """Mask a condition by its own name or file key, never by its value alone."""
+        if self.sensitive_condition(name, c):
+            return replace(c, value=REDACTED)
+        return c
+
+
+def _mask_path(m: re.Match[str]) -> str:
+    quote = m[0][0]
+    return f"{quote}{REDACTED}{quote}" if quote in "'\"" else REDACTED
+
+
+def redactor_for(pf: ParsedFile, result: ConversionResult) -> Redactor:
+    return Redactor(pf.meta, result.conditions, result.conflicts)
 
 
 def sha256_file(path: Path) -> str:
@@ -87,6 +158,14 @@ def build_record(
 ) -> dict[str, Any]:
     counts = pf.counts()
     selected = {id(b) for b in select_blocks(pf, template.signature.tables)}
+    r = redactor_for(pf, result) if redact else None
+
+    def text(s: str) -> str:
+        return s if r is None else r.text(s)
+
+    def condition(name: str, c: ConditionValue) -> dict[str, Any]:
+        return _condition(c if r is None else r.condition(name, c))
+
     record: dict[str, Any] = {
         "labcsv_version": __version__,
         "status": result.status.value,
@@ -116,8 +195,8 @@ def build_record(
             for f in result.fields
         },
         "aux_columns": list(result.aux_columns),
-        "conditions": {k: _condition(c) for k, c in result.conditions.items()},
-        "conflicts": {k: [_condition(c) for c in cs] for k, cs in result.conflicts.items()},
+        "conditions": {k: condition(k, c) for k, c in result.conditions.items()},
+        "conflicts": {k: [condition(k, c) for c in cs] for k, cs in result.conflicts.items()},
         "metadata": _metadata(pf.meta, redact),
         "redacted": redact,
         "lines": {
@@ -144,10 +223,10 @@ def build_record(
         "flagged_points": result.flagged_points,
         "drift": [{"key": d.key, "expected": d.expected, "found": d.found} for d in result.drift],
         "problems": [
-            {"line": p.line, "column": p.column, "reason": p.reason} for p in result.problems
+            {"line": p.line, "column": p.column, "reason": text(p.reason)} for p in result.problems
         ],
-        "warnings": list(result.warnings),
-        "ambiguities": list(pf.ambiguities),
+        "warnings": [text(w) for w in result.warnings],
+        "ambiguities": [text(a) for a in pf.ambiguities],
         "created_utc": created_utc or utc_now(),
     }
     return record
@@ -160,14 +239,18 @@ def error_record(
     source_sha256: str | None,
     message: str,
     created_utc: str | None = None,
+    redact: bool = False,
 ) -> dict[str, Any]:
     """Minimal record for a file that raised an unexpected exception."""
+    if redact:
+        message = Redactor().text(message)
     return {
         "labcsv_version": __version__,
         "status": "error",
         "template": {"id": template.id, "version": template.version},
         "source": {"path_relative": _relative(source_relative), "sha256": source_sha256},
         "output": None,
+        "redacted": redact,
         "problems": [{"line": None, "column": None, "reason": message}],
         "created_utc": created_utc or utc_now(),
     }

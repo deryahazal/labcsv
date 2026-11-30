@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from labcsv.sniff import (
     sniff,
     split_lines,
     split_row,
+    split_row_checked,
 )
 
 DEMO_A = Path(__file__).resolve().parents[1] / "examples" / "demo_a"
@@ -86,6 +88,13 @@ def test_split_row_respects_quotes() -> None:
 
 def test_split_row_unbalanced_quotes() -> None:
     assert split_row('a,"b,c', ",") is None
+    assert split_row_checked('a,"b,c', ",") == (None, "unbalanced quotes")
+
+
+def test_split_row_names_other_csv_errors() -> None:
+    row, reason = split_row_checked("x" * 200_000 + ",1", ",")
+    assert row is None
+    assert reason is not None and "field larger than field limit" in reason
 
 
 @pytest.mark.parametrize(
@@ -103,13 +112,29 @@ def test_is_numeric_cell(cell: str, numeric: bool) -> None:
         (("[s]", "(mV)", "uA"), True),
         (("#", "s", "V vs. Ref.", "A", "bits"), True),  # Gamry unit row
         (("nm", "Abs"), True),
+        (("s", "mV vs. Ag/AgCl", "mA"), True),
+        (("s", "V vs. Ag/AgCl (3 M KCl)", "A"), True),
+        (("s", "[mV vs. SCE]", "nA"), True),
+        (("s", "V", "mA/cm2"), True),
+        (("s", "V", "mA cm-2"), True),
+        (("s", "V", f"{MICRO}A/cm{chr(0xB2)}"), True),
         (("t/ms", "E/mV", "I/mA"), False),
+        (("E vs. SCE", "I"), False),
+        (("A vs B", "s vs t"), False),  # only a potential has a reference
+        (("% vs. control group",), False),
         (("t", "E", "I"), False),
         (("", ""), False),
     ],
 )
 def test_looks_like_unit_row(row: tuple[str, ...], unit_like: bool) -> None:
     assert looks_like_unit_row(row) is unit_like
+
+
+def test_unit_row_check_is_fast_on_long_cells() -> None:
+    start = time.perf_counter()
+    for cell in ("V vs a" + " " * 20_000 + "b", "mA/" * 5_000 + "x", "[" + "s " * 10_000):
+        looks_like_unit_row((cell,))
+    assert time.perf_counter() - start < 0.5
 
 
 # --------------------------------------------------------------------------- delimiter
@@ -150,6 +175,8 @@ def test_single_column_is_not_a_table() -> None:
         ([("0.0E+00", "-8.00E+02")], ".", []),
         ([("1", "2"), ("3", "4")], None, []),  # integers only: nothing to decide
         ([("1.5", "x"), ("2.5", "y")], ".", []),  # text column is ignored
+        ([("1.5", "NaN"), ("2.5", "0.5"), ("NaN", "0.25")], ".", []),  # NaN says nothing
+        ([("0,5", "-"), ("1,5", "-"), ("2,5", "3,5")], ",", []),
     ],
 )
 def test_detect_decimal(
