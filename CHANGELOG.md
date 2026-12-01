@@ -3,10 +3,17 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Work on this tool began privately in summer 2026. The public history of this
-repository starts with the code prepared for the first public release.
+The tool was developed intermittently over an extended period before its first
+public release; the public history of this repository begins with the code
+prepared for that release.
 
 ## [Unreleased]
+
+## [0.1.1] - 2026-12-01
+
+### Changed
+- CITATION.cff lists only the concept DOI, which always resolves to the latest archived version.
+- The changelog describes how the tool was developed before its first public release.
 
 ## [0.1.0] - 2026-12-01
 
