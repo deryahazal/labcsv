@@ -18,6 +18,13 @@ $ labcsv convert changed.csv --template templates/ec-semicolon-ms-mV-mA.v1.json 
 needs_review  changed.csv  template does not fit: columns missing from the file: ['I/mA'] (+1 more)
 ```
 
+## Context
+
+LabCSV comes from my work with electrochemical measurements and UV-Vis spectra,
+where the small decisions made while preparing a file for analysis can change the
+result. It turns that experience into software that other laboratories can use with
+their own instrument exports.
+
 ## Why
 
 A current read in mA instead of A is off by a factor of 1000. A voltammogram

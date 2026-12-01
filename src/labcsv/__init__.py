@@ -3,6 +3,6 @@
 See docs/data-contract.md for the output format and file states.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = ["__version__"]

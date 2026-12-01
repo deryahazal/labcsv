@@ -12,7 +12,7 @@ identifiers:
     value: 10.5281/zenodo.24710853
     description: "All versions (concept DOI)"
 license: MIT
-version: "0.1.1"
+version: "0.1.2"
 date-released: 2026-12-01
 abstract: >-
   LabCSV converts text exports from laboratory instruments, such as generic CSV/TSV
