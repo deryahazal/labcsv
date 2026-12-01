@@ -3,6 +3,9 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+Work on this tool began privately in summer 2026. The public history of this
+repository starts with the code prepared for the first public release.
+
 ## [Unreleased]
 
 ## [0.1.0] - 2026-12-01
