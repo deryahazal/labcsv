@@ -1,8 +1,25 @@
 cff-version: 1.2.0
 message: "If you use LabCSV, please cite it as below."
-title: "LabCSV"
+title: "LabCSV: traceable conversion of instrument text exports"
 type: software
 authors:
-  - name: "LabCSV contributors"
+  - family-names: "Yıldırım"
+    given-names: "Derya Hazal"
+repository-code: "https://github.com/deryahazal/labcsv"
 license: MIT
-version: "0.1.0.dev0"
+version: "0.1.0"
+date-released: 2026-12-01
+abstract: >-
+  LabCSV converts text exports from laboratory instruments, such as generic CSV/TSV
+  files and Gamry DTA files, into one standard table in SI units. Decisions made on the
+  first file (columns, units, decimal mark) are saved as a template and applied to the
+  rest; a file whose layout or units differ from the template is stopped for review
+  instead of being converted silently. Every output value is traced to its source line
+  and every run writes a provenance record.
+keywords:
+  - electrochemistry
+  - potentiostat
+  - Gamry
+  - CSV
+  - provenance
+  - units

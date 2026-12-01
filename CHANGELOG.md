@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+First release (alpha).
+
 ### Added
 - Repository skeleton, packaging, CI, data contract.
 - Shared reader data model (`readers/base.py`): readers keep every cell as raw

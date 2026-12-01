@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "LabCSV contributors" }]
+authors = [{ name = "Derya Hazal Yıldırım" }]
 keywords = ["electrochemistry", "potentiostat", "gamry", "csv", "provenance", "units"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
