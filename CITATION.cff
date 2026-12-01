@@ -6,6 +6,14 @@ authors:
   - family-names: "Yıldırım"
     given-names: "Derya Hazal"
 repository-code: "https://github.com/deryahazal/labcsv"
+doi: 10.5281/zenodo.24710853
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24710853
+    description: "All versions (concept DOI)"
+  - type: doi
+    value: 10.5281/zenodo.24710854
+    description: "Version 0.1.0"
 license: MIT
 version: "0.1.0"
 date-released: 2026-12-01

@@ -1,5 +1,7 @@
 # LabCSV
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24710853.svg)](https://doi.org/10.5281/zenodo.24710853)
+
 **Instrument exports in, SI units out, every value traced to its source line.**
 
 LabCSV converts text exports from laboratory instruments into one standard
@@ -77,4 +79,6 @@ not yet validated on complete laboratory exports. Details:
 ## License
 
 Code: MIT. Example data: CC BY 4.0. Third-party test files keep their own
-licenses (see `tests/fixtures/gamry_parser/NOTICE`).
+licenses (see `tests/fixtures/gamry_parser/NOTICE`). How to cite:
+[CITATION.cff](CITATION.cff), archived on Zenodo as
+[doi:10.5281/zenodo.24710853](https://doi.org/10.5281/zenodo.24710853).
