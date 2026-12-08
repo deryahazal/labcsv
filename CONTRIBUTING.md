@@ -34,3 +34,18 @@ Open a *New export format* issue first. A template PR contains:
    settings, tested by whom.
 
 A reviewer checks the physical meaning of each column and every conversion factor.
+
+## Releasing
+
+The package is published on PyPI as `labcsv-trace`.
+
+1. Set the new version in `src/labcsv/__init__.py` and in `CITATION.cff`
+   (`version` and `date-released`).
+2. Move the `[Unreleased]` entries in `CHANGELOG.md` under the new version.
+3. Commit, push, and wait for CI to pass.
+4. Publish a GitHub release with the tag `vX.Y.Z` (it must match the version).
+   The release workflow builds the package, tests the installed wheel and
+   uploads it to PyPI; Zenodo archives the release.
+
+To try the upload first, run the release workflow by hand from the Actions tab;
+that sends the build to TestPyPI instead of PyPI.

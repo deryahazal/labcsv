@@ -56,15 +56,24 @@ For each run: `summary.csv`.
 ## Quick start
 
 ```bash
-python -m pip install -e .
+python -m pip install labcsv-trace
+```
+
+The package is called `labcsv-trace` on PyPI because an unrelated package
+already uses the name `labcsv`. The command and the Python module are both
+`labcsv`. Python 3.10 or later, no dependencies outside the standard library.
+
+The example files are in the repository:
+
+```bash
+git clone https://github.com/deryahazal/labcsv.git
+cd labcsv
 labcsv inspect examples/demo_a/run3_tab.tsv
 labcsv make-template examples/demo_a/run3_tab.tsv \
     --map time_s=t --map potential_V=E --map current_A=I --out my-export.v1.json
 labcsv check examples/demo_a/run3_tab.tsv --template my-export.v1.json     # dry run, writes nothing
 labcsv convert examples/demo_a/run3_tab.tsv --template my-export.v1.json --out review/
 ```
-
-Python 3.10 or later. No dependencies outside the standard library.
 
 ## Supported
 
@@ -78,14 +87,14 @@ Python 3.10 or later. No dependencies outside the standard library.
 Alpha. Tested on synthetic files and public Gamry test files, and
 cross-checked row by row against an independent reader (gamry-parser);
 not yet validated on complete laboratory exports. Details:
-[supported exports](docs/supported-exports.md),
-[output format](docs/data-contract.md),
-[templates](docs/template-format.md),
-[contributing](CONTRIBUTING.md).
+[supported exports](https://github.com/deryahazal/labcsv/blob/main/docs/supported-exports.md),
+[output format](https://github.com/deryahazal/labcsv/blob/main/docs/data-contract.md),
+[templates](https://github.com/deryahazal/labcsv/blob/main/docs/template-format.md),
+[contributing](https://github.com/deryahazal/labcsv/blob/main/CONTRIBUTING.md).
 
 ## License
 
 Code: MIT. Example data: CC BY 4.0. Third-party test files keep their own
 licenses (see `tests/fixtures/gamry_parser/NOTICE`). How to cite:
-[CITATION.cff](CITATION.cff), archived on Zenodo as
+[CITATION.cff](https://github.com/deryahazal/labcsv/blob/main/CITATION.cff), archived on Zenodo as
 [doi:10.5281/zenodo.24710853](https://doi.org/10.5281/zenodo.24710853).

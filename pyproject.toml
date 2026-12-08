@@ -3,7 +3,9 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "labcsv"
+# "labcsv" on PyPI is an unrelated package; the import name and the command
+# stay "labcsv".
+name = "labcsv-trace"
 dynamic = ["version"]
 description = "Convert instrument text exports into a standard, unit-checked table and trace every value back to its source line."
 readme = "README.md"
@@ -13,15 +15,30 @@ license-files = ["LICENSE"]
 authors = [{ name = "Derya Hazal Yıldırım" }]
 keywords = ["electrochemistry", "potentiostat", "gamry", "csv", "provenance", "units"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
   "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Chemistry",
+  "Typing :: Typed",
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/deryahazal/labcsv"
+Documentation = "https://github.com/deryahazal/labcsv/tree/main/docs"
+Changelog = "https://github.com/deryahazal/labcsv/blob/main/CHANGELOG.md"
+Issues = "https://github.com/deryahazal/labcsv/issues"
+DOI = "https://doi.org/10.5281/zenodo.24710853"
+
 [project.optional-dependencies]
-dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.10"]
+dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.10", "build>=1.2", "twine>=6"]
 # Independent reader used only by tests/test_crosscheck_gamry_parser.py
 crosscheck = ["gamry-parser>=1.1,<2"]
 
@@ -35,6 +52,21 @@ path = "src/labcsv/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/labcsv"]
+
+# The source distribution is what the tests need: code, tests with their
+# fixtures, templates, examples and docs. Nothing else from the checkout.
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/tests",
+  "/templates",
+  "/examples",
+  "/docs",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/CITATION.cff",
+  "/LICENSE",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -20,6 +20,9 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
+      # The files PyPI would receive must build, and the README must render there.
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
 
   test:
     strategy:

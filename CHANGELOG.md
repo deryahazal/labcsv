@@ -9,6 +9,19 @@ prepared for that release.
 
 ## [Unreleased]
 
+### Added
+- Published on PyPI as `labcsv-trace` (the name `labcsv` belongs to an unrelated
+  package). The command and the Python module are still `labcsv`.
+- Release workflow: a published GitHub release builds the wheel and sdist, tests
+  the installed wheel and uploads both to PyPI through trusted publishing.
+- `py.typed` marker, so type checkers use the package's annotations.
+
+### Changed
+- Package metadata: classifiers, project links (documentation, changelog,
+  issues, DOI) and an explicit sdist file list.
+- README: install from PyPI; links work on the PyPI page.
+- CI builds the package and checks its metadata with `twine check --strict`.
+
 ## [0.1.2] - 2026-12-01
 
 ### Changed
