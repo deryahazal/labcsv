@@ -38,9 +38,11 @@ Issues = "https://github.com/deryahazal/labcsv/issues"
 DOI = "https://doi.org/10.5281/zenodo.24710853"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.10", "build>=1.2", "twine>=6"]
+dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.10", "build>=1.2", "twine>=6", "pandas>=1.5"]
 # Independent reader used only by tests/test_crosscheck_gamry_parser.py
 crosscheck = ["gamry-parser>=1.1,<2"]
+# DataFrame output of labcsv.Result.to_pandas()
+pandas = ["pandas>=1.5"]
 
 [project.scripts]
 labcsv = "labcsv.cli:main"

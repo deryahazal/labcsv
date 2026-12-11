@@ -75,6 +75,24 @@ labcsv check examples/demo_a/run3_tab.tsv --template my-export.v1.json     # dry
 labcsv convert examples/demo_a/run3_tab.tsv --template my-export.v1.json --out review/
 ```
 
+## From Python
+
+```python
+import labcsv
+
+result = labcsv.convert(
+    "examples/demo_a/run1_semicolon.csv", "templates/ec-semicolon-ms-mV-mA.v1.json"
+)
+print(result.report())  # status, points, and each problem with its source line
+df = result.to_pandas()  # needs pandas: pip install "labcsv-trace[pandas]"
+```
+
+The same rules apply as on the command line. A file that is not `converted`
+raises `labcsv.NotConvertedError` when its data is requested; pass
+`allow_review=True` to look at it anyway. `result.rows()` gives exact decimal
+values, `result.write_csv()` and `result.provenance()` give the standard CSV
+and the provenance record.
+
 ## Supported
 
 | Input | Scope |

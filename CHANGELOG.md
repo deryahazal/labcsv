@@ -15,6 +15,11 @@ prepared for that release.
 - Release workflow: a published GitHub release builds the wheel and sdist, tests
   the installed wheel and uploads both to PyPI through trusted publishing.
 - `py.typed` marker, so type checkers use the package's annotations.
+- Python interface: `labcsv.convert(path, template)` returns a `Result` with
+  `status`, `problems`, `rows()` (exact decimals), `to_pandas()`, `write_csv()`
+  and `provenance()`. The data of a file that is not `converted` is given only
+  with `allow_review=True`; otherwise `NotConvertedError` is raised. Optional
+  extra `labcsv-trace[pandas]`.
 
 ### Changed
 - Package metadata: classifiers, project links (documentation, changelog,
