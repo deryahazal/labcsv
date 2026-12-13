@@ -20,6 +20,9 @@ prepared for that release.
   and `provenance()`. The data of a file that is not `converted` is given only
   with `allow_review=True`; otherwise `NotConvertedError` is raised. Optional
   extra `labcsv-trace[pandas]`.
+- `examples/quickstart.ipynb`: the Python interface on the demo files and a
+  Gamry voltammogram, including an incomplete file and template drift. A test
+  runs it and checks that its saved outputs are current.
 
 ### Changed
 - Package metadata: classifiers, project links (documentation, changelog,

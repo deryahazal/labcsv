@@ -91,7 +91,8 @@ The same rules apply as on the command line. A file that is not `converted`
 raises `labcsv.NotConvertedError` when its data is requested; pass
 `allow_review=True` to look at it anyway. `result.rows()` gives exact decimal
 values, `result.write_csv()` and `result.provenance()` give the standard CSV
-and the provenance record.
+and the provenance record. A worked example with plots:
+[examples/quickstart.ipynb](https://github.com/deryahazal/labcsv/blob/main/examples/quickstart.ipynb).
 
 ## Supported
 
