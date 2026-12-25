@@ -45,6 +45,9 @@ from labcsv.sniff import (
 
 # ASCII digits only: str.isdigit() also accepts superscript two, which int() rejects.
 _COUNT = re.compile(r"[0-9]+")
+# int() may refuse a longer text, depending on the Python version and settings;
+# 640 digits is the lowest limit Python can be set to.
+_MAX_COUNT_DIGITS = 640
 
 SIGNATURE_LINE = "EXPLAIN"
 _TAB = "\t"
@@ -65,7 +68,17 @@ class _Table:
 
 def _count(text: str) -> int | None:
     text = text.strip()
-    return int(text) if _COUNT.fullmatch(text) else None
+    digits = text.lstrip("0") or "0"
+    if _COUNT.fullmatch(text) is None or len(digits) > _MAX_COUNT_DIGITS:
+        return None
+    return int(digits)
+
+
+def _unusable(name: str, text: str) -> str:
+    """Why ``_count(text)`` gave no number, for a warning."""
+    if _COUNT.fullmatch(text):
+        return f"{name} with {len(text)} digits is too long to read"
+    return f"{name} {text!r} is not a number"
 
 
 def _table_start(fields: list[str]) -> tuple[str, int | None, str] | None:
@@ -177,8 +190,8 @@ class GamryDtaReader:
                 name, declared, declared_text = start
                 if declared_text and declared is None:
                     warnings.append(
-                        f"line {number}: table {name} row count {declared_text!r} "
-                        "is not a number; the row count is not checked"
+                        f"line {number}: {_unusable(f'table {name} row count', declared_text)}; "
+                        "the row count is not checked"
                     )
                 table = _Table(name=name, declared_rows=declared)
                 table.line_indexes.append(len(source))
@@ -203,7 +216,7 @@ class GamryDtaReader:
                 if len(fields) >= 3 and fields[1].strip() == "NOTES":
                     count = _count(value)
                     if count is None:
-                        warnings.append(f"line {number}: NOTES count {value!r} is not a number")
+                        warnings.append(f"line {number}: {_unusable('NOTES count', value)}")
                     else:
                         notes_left = count
                 if key and key != SIGNATURE_LINE:
