@@ -396,15 +396,21 @@ def convert_parsed(
     for name in sorted({i for i in ids if ids.count(i) > 1}):
         problems.append(Problem(f"table name {name!r} occurs more than once"))
 
+    # The template was compared with the first table only. A table that differs
+    # from it may lack a mapped column or give it in another unit.
     first = selected[0]
-    for block in selected[1:]:
-        if block.columns != first.columns or block.units != first.units:
-            problems.append(
-                Problem(
-                    f"table {block.id} has different columns or units than {first.id}",
-                    line=block.header_line,
-                )
+    fitting: list[Block] = []
+    for block in selected:
+        if block.columns == first.columns and block.units == first.units:
+            fitting.append(block)
+            continue
+        problems.append(
+            Problem(
+                f"table {block.id} has different columns or units than {first.id}; "
+                f"its {len(block.rows)} row(s) are not converted",
+                line=block.header_line,
             )
+        )
     for block in selected:
         if block.declared_rows is not None and block.declared_rows != len(block.rows):
             problems.append(
@@ -426,7 +432,7 @@ def convert_parsed(
     codes: Counter[tuple[str, str]] = Counter()  # (code, target field) -> cells
     declared = frozenset(template.missing_values)
     flagged = 0
-    for block in selected:
+    for block in fitting:
         block_points, aux_columns, block_missing = _convert_block(
             block, reports, mark, problems, codes, declared
         )
@@ -434,7 +440,7 @@ def convert_parsed(
         missing += block_missing
         flagged += _check_flags(pf.reader, block, problems, warnings)
     if not points:
-        names = ", ".join(ids)
+        names = ", ".join(b.id for b in fitting)
         problems.append(Problem(f"no data rows in table {names}", line=first.header_line))
 
     missing_codes = {
@@ -443,7 +449,7 @@ def convert_parsed(
     }
     warnings += _numeric_code_warnings(missing_codes, reports)
     if mark is not None:
-        problems += _against_mark(pf, selected, reports, mark, declared)
+        problems += _against_mark(pf, tuple(fitting), reports, mark, declared)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)

@@ -38,7 +38,7 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, date and time in a time column, fewer rows than declared, no data rows, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
+| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, date and time in a time column, fewer rows than declared, no data rows, repeated table name, selected tables with different columns or units (only those like the first one are converted), point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
 | `unsupported` | No table (also an EC-Lab file whose column header is not where line 2 says), or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 

@@ -31,7 +31,10 @@ points), **beta** (documented format and public samples only), **planned**.
   is not read either: a warning for notes, `needs_review` for rows, since no
   file has that many.
 - If the tables of a file have different columns (`OCVCURVE` and `CURVE`),
-  `make-template` asks for `--tables`.
+  `make-template` asks for `--tables`. If selected tables (`CURVE1`, `CURVE2`)
+  differ in columns or units, the file is `needs_review`; tables that differ
+  from the first one are not converted, and the problem gives the number of
+  their rows.
 - The Gamry templates pin `TAG` (experiment type) and, where present,
   `CONVENTION` (current convention) and `IRCOMP` (IR compensation) as raw
   codes. A file recorded with a different setting is `needs_review`. The CV

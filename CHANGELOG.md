@@ -78,6 +78,11 @@ prepared for that release.
 - Gamry files: a count too long to read (more than 640 digits) no longer gives
   the state `error`. A declared row count of that length is a problem
   (`needs_review`), a note count a warning.
+- A selected table whose columns or units differ from the first one is not
+  converted, and the problem gives the number of its rows (`needs_review`). Such
+  a file ended as `error` if a mapped column was missing. Otherwise
+  `Result.rows(allow_review=True)` could fail, leave out a column, or give values
+  read with the unit of the first table.
 
 ## [0.1.2] - 2026-12-01
 
