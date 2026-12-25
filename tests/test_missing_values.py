@@ -1,0 +1,372 @@
+"""Missing-value codes declared in a template. Expected values are written by hand."""
+
+from __future__ import annotations
+
+import csv
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+import labcsv
+from labcsv.batch import convert_path
+from labcsv.cli import main
+from labcsv.convert import ConversionResult, Status, convert_parsed, iter_rows
+from labcsv.readers import read_file
+from labcsv.template import (
+    Template,
+    TemplateError,
+    load_template,
+    save_template,
+    template_from_dict,
+    template_from_file,
+    template_to_dict,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+D = Decimal
+HEADER = ["t/s", "E/V", "I/mA"]
+FIELDS = {
+    "time_s": {"source": "t/s", "unit": "s"},
+    "potential_V": {"source": "E/V", "unit": "V"},
+    "current_A": {"source": "I/mA", "unit": "mA"},
+}
+
+
+def _template(
+    *codes: str, decimal: str | None = ".", header: list[str] = HEADER, delimiter: str = ";"
+) -> Template:
+    data: dict[str, Any] = {
+        "labcsv_template": 1,
+        "id": "t",
+        "version": 1,
+        "profile": "electrochemistry",
+        "signature": {"delimiter": delimiter, "decimal": decimal, "header": header},
+        "fields": FIELDS,
+    }
+    if codes:
+        data["missing_values"] = list(codes)
+    return template_from_dict(data)
+
+
+def _convert(tmp_path: Path, text: str, template: Template, **kw: Any) -> ConversionResult:
+    path = tmp_path / "f.csv"
+    path.write_bytes(text.encode("utf-8"))
+    return convert_parsed(read_file(path), template, file_id="abc123", **kw)
+
+
+def _column(r: ConversionResult, target: str) -> list[Decimal | None]:
+    return [p.values[target] for p in r.points]
+
+
+# --------------------------------------------------------------------------- matching
+
+SAMPLE = "t/s;E/V;I/mA\n0.5;0.1;NaN\n1.0;-999;2.5\n1.5;;-999\n2.0; NaN ;-999\n"
+
+
+def test_codes_are_missing_and_counted_apart_from_empty_cells(tmp_path: Path) -> None:
+    r = _convert(tmp_path, SAMPLE, _template("NaN", "-999"))
+    assert r.status is Status.CONVERTED
+    assert _column(r, "time_s") == [D("0.5"), D("1.0"), D("1.5"), D("2.0")]
+    assert _column(r, "potential_V") == [D("0.1"), None, None, None]
+    assert _column(r, "current_A") == [None, D("0.0025"), None, None]
+    assert r.missing_cells == 1  # only the empty cell on line 4
+    assert r.missing_codes == {
+        "NaN": {"potential_V": 1, "current_A": 1},
+        "-999": {"potential_V": 1, "current_A": 2},
+    }
+    # every empty value of the output is explained by one of the two counts
+    empty = sum(cell == "" for row in iter_rows(r) for cell in row)
+    assert empty == 6 == r.missing_cells + sum(sum(n.values()) for n in r.missing_codes.values())
+
+
+def test_without_the_key_the_same_file_behaves_as_before(tmp_path: Path) -> None:
+    r = _convert(tmp_path, SAMPLE, _template())
+    assert r.status is Status.NEEDS_REVIEW
+    assert [(p.line, p.column) for p in r.problems] == [(2, "I/mA"), (5, "E/V")]  # the NaN cells
+    assert _column(r, "potential_V") == [D("0.1"), D("-999"), None, None]
+    assert (r.missing_cells, r.missing_codes) == (1, {})
+
+
+@pytest.mark.parametrize(
+    ("cell", "value"),
+    [
+        ("-999.0", D("-999.0")),
+        ("-9.99E+2", D("-999")),
+        ("\u2212999", D("-999")),  # U+2212 is another text
+        ("-9990", D("-9990")),
+        ("999", D("999")),
+    ],
+)
+def test_other_spellings_of_a_code_are_numbers(tmp_path: Path, cell: str, value: Decimal) -> None:
+    r = _convert(tmp_path, f"t/s;E/V;I/mA\n0.5;{cell};1.5\n", _template("-999"))
+    assert r.status is Status.CONVERTED
+    assert r.points[0].values["potential_V"] == value
+    assert r.missing_codes == {"-999": {}}
+
+
+def test_other_spellings_of_a_text_code_need_review(tmp_path: Path) -> None:
+    r = _convert(tmp_path, "t/s;E/V;I/mA\n0.5;nan;1.5\n", _template("NaN"))
+    assert r.status is Status.NEEDS_REVIEW
+    assert [(p.line, p.column) for p in r.problems] == [(2, "E/V")]
+
+
+def test_unmapped_columns_keep_the_code_as_text(tmp_path: Path) -> None:
+    text = "t/s;E/V;I/mA;T/C\n0.5;0.1;1.5;-999\n1.0;-999;2.5;25.0\n"
+    r = _convert(tmp_path, text, _template("-999", header=[*HEADER, "T/C"]))
+    assert r.status is Status.CONVERTED
+    assert [p.aux["T/C"] for p in r.points] == ["-999", "25.0"]
+    assert r.missing_codes == {"-999": {"potential_V": 1}}
+
+
+def test_a_numeric_code_is_reported_where_it_was_used(tmp_path: Path) -> None:
+    r = _convert(tmp_path, SAMPLE, _template("NaN", "-999"))
+    assert [w for w in r.warnings if "missing-value code" in w] == [
+        "missing-value code '-999' is also a number; read as missing in 1 cell(s) of column 'E/V'",
+        "missing-value code '-999' is also a number; read as missing in 2 cell(s) of column 'I/mA'",
+    ]
+
+
+# --------------------------------------------------------------------------- decimal mark
+
+
+def test_a_code_with_the_other_mark_does_not_contradict_the_file(tmp_path: Path) -> None:
+    text = "t/s;E/V;I/mA\n0.5;-999,0;1.5\n1.0;0.2;-999,0\n"
+    before = _convert(tmp_path, text, _template(decimal=None))
+    assert before.status is Status.NEEDS_REVIEW
+    r = _convert(tmp_path, text, _template("-999,0", decimal=None))
+    assert r.status is Status.CONVERTED
+    assert (r.decimal, r.decimal_origin, r.ambiguities) == (".", "file", ())
+    assert _column(r, "potential_V") == [None, D("0.2")]
+
+
+def test_a_code_alone_never_decides_the_mark(tmp_path: Path) -> None:
+    # 1.234 and 2.500 could be 1234 and 2500; only the code -999.0 shows a dot.
+    text = "t/s;E/V;I/mA\n1;1.234;-999.0\n2;2.500;3\n"
+    assert _convert(tmp_path, text, _template(decimal=None)).status is Status.CONVERTED
+    r = _convert(tmp_path, text, _template("-999.0", decimal=None))
+    assert r.status is Status.NEEDS_REVIEW
+    assert (r.decimal, len(r.ambiguities)) == (None, 1)
+    assert "thousands separator" in r.problems[0].reason
+
+
+def test_a_code_is_no_decimal_drift(tmp_path: Path) -> None:
+    # Integers only: the comma of the code is the only mark in the file.
+    text = "t/s;E/V;I/mA\n1;2;-999,0\n2;3;4\n"
+    drifted = _convert(tmp_path, text, _template(decimal="."))
+    assert [d.key for d in drifted.drift] == ["decimal"]
+    r = _convert(tmp_path, text, _template("-999,0", decimal="."))
+    assert r.status is Status.CONVERTED
+    assert _column(r, "current_A") == [None, D("0.004")]
+
+
+def test_a_code_in_an_unmapped_column_still_counts_for_the_mark(tmp_path: Path) -> None:
+    text = "t/s;E/V;I/mA;T/C\n0.5;0.1;1.5;-999,0\n"
+    t = _template("-999,0", decimal=None, header=[*HEADER, "T/C"])
+    r = _convert(tmp_path, text, t)
+    assert r.status is Status.NEEDS_REVIEW
+    assert "single decimal mark" in r.problems[0].reason
+
+
+cells = st.sampled_from("0.5|1,5|1.234|1,234|7|-999|-999,0|-999.0| NaN|NaN|nan||x|-".split("|"))
+
+
+@settings(max_examples=50, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.lists(st.tuples(cells, cells, cells), max_size=6), st.sampled_from([None, ".", ","]))
+def test_a_declared_code_acts_like_an_empty_cell(
+    tmp_path: Path, rows: list[tuple[str, str, str]], decimal: str | None
+) -> None:
+    def text(rows: list[tuple[str, ...]]) -> str:
+        return "\n".join(["t/s;E/V;I/mA", "1;2;3", *(";".join(r) for r in rows)]) + "\n"
+
+    codes = ("NaN", "-999,0")
+    emptied = [tuple("" if c.strip() in codes else c for c in r) for r in rows]
+    a = _convert(tmp_path, text(list(rows)), _template(*codes, decimal=decimal))
+    b = _convert(tmp_path, text(emptied), _template(decimal=decimal))
+    assert (a.status, a.points, a.problems, a.drift) == (b.status, b.points, b.problems, b.drift)
+    assert (a.decimal, a.ambiguities) == (b.decimal, b.ambiguities)
+    if not a.drift:
+        coded = sum(n for found in a.missing_codes.values() for n in found.values())
+        assert a.missing_cells + coded == b.missing_cells
+        assert coded == sum(c.strip() in codes for r in rows for c in r)
+
+
+# --------------------------------------------------------------------------- table layout
+
+
+def test_codes_in_the_first_data_row(tmp_path: Path) -> None:
+    r = _convert(tmp_path, "t/s;E/V;I/mA\n0.5;NaN;-999\n1.0;0.2;3\n", _template("NaN", "-999"))
+    assert r.status is Status.CONVERTED
+    assert [p.source_line for p in r.points] == [2, 3]
+
+
+def test_a_row_of_unknown_text_codes_below_the_header_is_never_dropped(tmp_path: Path) -> None:
+    # The reader does not know the codes: a first row that is mostly text looks
+    # like a header, so the template does not fit. The row is not lost silently.
+    text = "t/s;E/V;I/mA\n0.5;OVLD;LOW\n1.0;0.2;3\n"
+    r = _convert(tmp_path, text, _template("OVLD", "LOW"))
+    assert r.status is Status.NEEDS_REVIEW
+    assert "header.missing" in [d.key for d in r.drift]
+    # Below a numeric row the same codes are fine.
+    text = "t/s;E/V;I/mA\n1.0;0.2;3\n0.5;OVLD;LOW\n"
+    r = _convert(tmp_path, text, _template("OVLD", "LOW"))
+    assert r.status is Status.CONVERTED
+    assert r.missing_codes == {"OVLD": {"potential_V": 1}, "LOW": {"current_A": 1}}
+
+
+GAMRY = (
+    "EXPLAIN\nTAG\tCHRONOA\n"
+    "OCVCURVE\tTABLE\t1\n\tPt\tT\tVf\n\t#\ts\tV\n\t0\t0.5\t-999,0\n"
+    "CURVE\tTABLE\t2\n\tPt\tT\tVf\tIm\n\t#\ts\tV\tA\n"
+    "\t0\t0.5\t-999.0\t1.5E-003\n\t1\t1.0\t0.25\t-999.0\n"
+)
+
+
+def test_gamry_codes_count_in_the_selected_table_only(tmp_path: Path) -> None:
+    path = tmp_path / "f.dta"
+    path.write_bytes(GAMRY.encode())
+    pf = read_file(path)
+    t = template_from_file(
+        pf, template_id="g", version=1, tables="CURVE", decimal=".", missing_values=["-999.0"]
+    )
+    r = convert_parsed(pf, t, file_id="abc123")
+    assert r.status is Status.CONVERTED
+    assert [p.values["potential_V"] for p in r.points] == [None, D("0.25")]
+    assert [p.values["current_A"] for p in r.points] == [D("0.0015"), None]
+    assert r.missing_codes == {"-999.0": {"potential_V": 1, "current_A": 1}}
+    # -999,0 in the table that is not converted still contradicts the dot
+    assert r.decimal_detected is None
+
+
+# --------------------------------------------------------------------------- template files
+
+
+@pytest.mark.parametrize(
+    ("codes", "message"),
+    [
+        ("NaN", "must be a list of strings"),
+        ({"NaN": 1}, "must be a list of strings"),
+        ([-999], "must be a list of strings"),
+        ([None], "must be a list of strings"),
+        ([["NaN"]], "must be a list of strings"),
+        ([""], "code '' is empty"),
+        (["  "], "code '  ' is empty"),
+        ([" NaN"], "surrounding whitespace"),
+        (["NaN\u00a0"], "surrounding whitespace"),
+        (["NaN", "-999", "NaN"], "code 'NaN' is listed more than once"),
+        (["0"], "code '0' is zero"),
+        (["-0"], "is zero"),
+        (["0.0"], "is zero"),
+        (["0,000"], "is zero"),
+        ([".0"], "is zero"),
+        (["\u22120E+00"], "is zero"),
+    ],
+)
+def test_invalid_codes_are_rejected(codes: Any, message: str) -> None:
+    data = template_to_dict(_template("x"))
+    data["missing_values"] = codes
+    with pytest.raises(TemplateError) as exc:
+        template_from_dict(data)
+    assert len(exc.value.problems) == 1
+    assert message in exc.value.problems[0]
+
+
+@pytest.mark.parametrize("code", ["-999", "9999", "1E30", "-", "---", ".", "n/a", "00:00", "0.01"])
+def test_valid_codes(code: str) -> None:
+    assert _template(code).missing_values == (code,)
+
+
+def test_the_key_is_written_only_when_used(tmp_path: Path) -> None:
+    assert "missing_values" not in template_to_dict(_template())
+    empty = template_to_dict(_template()) | {"missing_values": []}
+    assert template_from_dict(empty) == _template()
+    path = save_template(_template("NaN", "-999"), tmp_path)
+    assert json.loads(path.read_text(encoding="utf-8"))["missing_values"] == ["NaN", "-999"]
+    assert load_template(path) == _template("NaN", "-999")
+
+
+# --------------------------------------------------------------------------- outputs
+
+
+def test_output_and_provenance(tmp_path: Path) -> None:
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "a.csv").write_bytes(SAMPLE.encode())
+    (source / "b.csv").write_bytes(b"t/s;E/V\n0.5;NaN\n1.0;0.5\n")  # a column is missing
+    convert_path(source, _template("NaN", "-999", "n/a"), tmp_path / "out")
+    with (tmp_path / "out" / "a.csv").open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [r["potential_V"] for r in rows] == ["0.1", "", "", ""]
+    record = json.loads((tmp_path / "out" / "a.provenance.json").read_text(encoding="utf-8"))
+    assert record["missing_cells"] == 1
+    assert record["missing_codes"] == {
+        "NaN": {"potential_V": 1, "current_A": 1},
+        "-999": {"potential_V": 1, "current_A": 2},
+        "n/a": {},
+    }
+    # nothing was read from a file the template does not fit
+    drifted = json.loads((tmp_path / "out" / "b.provenance.json").read_text(encoding="utf-8"))
+    assert (drifted["status"], drifted["missing_codes"]) == ("needs_review", {})
+
+
+def test_provenance_of_other_templates_has_no_new_key(tmp_path: Path) -> None:
+    source = tmp_path / "a.csv"
+    source.write_bytes(b"t/s;E/V;I/mA\n0.5;0.1;\n")
+    record = labcsv.convert(source, _template()).provenance()
+    assert record["missing_cells"] == 1
+    assert "missing_codes" not in record
+
+
+def test_provenance_shows_the_mark_without_the_codes(tmp_path: Path) -> None:
+    source = tmp_path / "a.csv"
+    source.write_bytes(b"t/s;E/V;I/mA\n0.5;-999,0;1.5\n")
+    record = labcsv.convert(source, _template("-999,0", decimal=None)).provenance()
+    assert record["source"]["decimal_detected"] == "."
+    assert record["decimal_used"] == {"mark": ".", "origin": "file"}
+    assert record["ambiguities"] == []
+
+
+def test_python_interface(tmp_path: Path) -> None:
+    source = tmp_path / "a.csv"
+    source.write_bytes(SAMPLE.encode())
+    result = labcsv.convert(source, _template("NaN", "-999"))
+    assert result.ok
+    assert [r["potential_V"] for r in result.rows()] == [D("0.1"), None, None, None]
+    assert "'-999' is also a number" in result.report()
+
+
+# --------------------------------------------------------------------------- make-template
+
+
+def _make(source: Path, target: Path, *extra: str) -> int:
+    maps = ["--map", "time_s=t/s", "--map", "potential_V=E/V", "--map", "current_A=I/mA"]
+    return main(["make-template", str(source), *maps, *extra, "--out", str(target)])
+
+
+def test_make_template_records_the_codes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, target = tmp_path / "a.csv", tmp_path / "t.v1.json"
+    source.write_bytes(b"t/s;E/V;I/mA\n0.5;-999,0;1.5\n1.0;NaN;NaN\n")
+    assert _make(source, target, "--missing=-999,0", "--missing", "NaN", "--missing=n/a") == 0
+    t = load_template(target)
+    assert t.missing_values == ("-999,0", "NaN", "n/a")
+    assert t.signature.decimal == "."  # the comma of the code does not count
+    out = capsys.readouterr().out
+    assert "missing value '-999,0': 1 cell(s)" in out
+    assert "missing value 'NaN': 2 cell(s)" in out
+    assert "missing value 'n/a': 0 cell(s)" in out
+
+
+def test_make_template_rejects_a_bad_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, target = tmp_path / "a.csv", tmp_path / "t.v1.json"
+    source.write_bytes(SAMPLE.encode())
+    assert _make(source, target, "--missing=0") == 2
+    assert "code '0' is zero" in capsys.readouterr().err
+    assert not target.exists()

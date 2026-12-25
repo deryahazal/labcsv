@@ -48,8 +48,15 @@ they can be reused on later files with the same export layout.
 | `fields` | target field → `{"source": <column>, "unit": <unit>}` |
 | `conditions` | name → `{"value": <string>, "origin": "template", "from_file": <metadata key>}`; `origin` and `from_file` optional (see below) |
 | `per_file_required` | values that must come from each file or `--set` (optional); a name here must not also be a condition |
+| `missing_values` | list of exact cell texts that stand for a missing value, e.g. `["NaN", "-999"]` (optional, see below) |
 
 Unknown keys anywhere are rejected. All problems are reported at once.
+
+`missing_values` was added after version 0.1.2. The format is still
+`labcsv_template: 1`, and a template without the key works as before. LabCSV
+0.1.2 and older reject a template that has it (`unknown key
+'missing_values'`), so an old version never reads a code as a value by
+accident. `make-template` writes the key only when codes are given.
 
 ## Fields of the `electrochemistry` profile
 
@@ -74,6 +81,52 @@ Conversions are exact (`Decimal`); a conversion that would need rounding fails.
 - A name may not be both a condition and in `per_file_required`.
 - If `unit_row` gives a unit for a mapped column, the field unit must match it.
   A reference electrode in the unit row (`V vs. Ref.`) is not part of the unit.
+
+## Missing-value codes (`missing_values`)
+
+Some instruments write a code such as `NaN` or `-999` where they have no
+value. Without a declaration, `NaN` is not a number (`needs_review`) and `-999`
+is read as the number it is. A template can declare such codes:
+
+```json
+"missing_values": ["NaN", "-999"]
+```
+
+```bash
+labcsv make-template run.csv --map ... --missing=NaN --missing=-999 --out t.v1.json
+```
+
+Write `--missing=CODE` with the equals sign when the code starts with `-`.
+
+- **Exact text.** A cell matches when its text, without surrounding
+  whitespace, is the same as a code, character by character. Case counts.
+  Numbers are not compared: `-999` does not match `-999.0`, which is then read
+  as the number -999.0. If a file uses several spellings, declare each one.
+- **Mapped columns only.** The codes apply to the columns in `fields`, in the
+  tables the template selects. `aux__` columns keep the source text.
+- **Result.** A matched cell is empty in the output, never `0`. The provenance
+  record counts it under `missing_codes`, apart from empty cells.
+- **Decimal mark.** Matched cells are left out when the decimal mark of the
+  file is decided: `-999,0` neither contradicts a file that writes `0.5` nor
+  decides the mark of a file whose own values leave it open. The same text in
+  an unmapped column is an ordinary cell and still counts.
+- **Codes that are numbers.** They are allowed, because `-999` is one, but the
+  template applies them to every mapped column and cannot tell a code from a
+  reading with the same text (-999 mV is a possible potential). Declare a
+  number only if the instrument cannot report it as a reading. Each use is a
+  warning that names the column and the number of cells.
+- **Zero is rejected** in any spelling (`0`, `0.0`, `-0,00`, `0E+0`). It is an
+  ordinary reading, such as the first time point or no current, so as a code it
+  would remove real values from nearly every file.
+- **Also rejected:** an empty string (an empty cell is always missing), a code
+  with surrounding whitespace (it could never match), a code listed twice, and
+  anything that is not a string.
+
+The codes are not used to find the table. A text code other than the tokens the
+reader knows (`NaN`, `n/a`, `-`, `inf` and similar, see
+[data-contract.md](data-contract.md)) can make the first data row look like a
+header when it fills more than half of its cells. The file is then not
+converted: the template does not fit, or no table is found.
 
 ## Drift: when a template does not apply
 

@@ -23,9 +23,12 @@ and `\n` line endings.
 Values are written exactly as computed (`Decimal`), e.g. `0.500` or
 `-2.34197E-8`; any CSV reader parses both forms. An empty source cell is
 written as an empty field and counted in the provenance record
-(`missing_cells`); it is never turned into `0`. Declared missing-value codes
-(e.g. `NaN`, `-999`) are not supported in v0.1: such a cell is not a number
-and makes the file `needs_review`.
+(`missing_cells`); it is never turned into `0`. A cell that holds a
+missing-value code declared in the template (`missing_values`, e.g. `NaN` or
+`-999`; see [template-format.md](template-format.md)) is also written as an
+empty field and counted separately (`missing_codes`). A code the template does
+not declare gets no special treatment: `NaN` is not a number and makes the file
+`needs_review`, and `-999` is read as a number.
 
 Auxiliary (`aux__`) columns keep the **raw source text**, including the source
 decimal mark and unit.
@@ -98,6 +101,19 @@ when complete.
 - `lines` adds up: `total = header + meta + blank + data + issue`, where
   `total` is the number of lines in the decoded source text, counted apart
   from the classification.
+- `missing_cells` counts the mapped cells that are empty in the source (nothing
+  but whitespace), and only those.
+- `missing_codes` counts the mapped cells that held a declared missing-value
+  code, by code and target field, e.g.
+  `{"NaN": {"current_A": 2}, "-999": {}}`: two cells with `NaN` in the column
+  of `current_A`, none with `-999`. The key is present only if the template
+  declares `missing_values`; it is `{}` if the template does not fit the file,
+  since no cell was read. In a `converted` file, the empty fields in the SI
+  columns of the mapped fields number exactly `missing_cells` plus all counts in
+  `missing_codes`. `source_line` leads from each of them to the source text.
+- With declared codes, `decimal_detected` and `ambiguities` describe the file
+  with the matched cells left out. `labcsv inspect` uses no template and shows
+  the file with every cell counted.
 - `output` is `null` unless the file was `converted`.
 - `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
   OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
@@ -137,7 +153,7 @@ problems: cells are never read each with its own mark.
 | Delimiter | `,` `;` or tab, CSV quoting; the candidate with the most numeric rows of equal width wins, then the higher share of numeric cells | tie → ambiguity |
 | Data start | first numeric row with the table width; missing-value tokens (`NaN`, `-`, `n/a`, `inf`) count with the numbers. Labelled rows such as `Potential window,-0.5,0.5` followed by a text header are metadata (one warning per row), but only when no header sits above them and the rows under that header are not labelled themselves | no table → `unsupported` |
 | Header / unit row | the text row above the data; if it looks like units (also `mV vs. Ag/AgCl`, `mA/cm2`; a reference only after a potential unit) and another text row of the same width is above it, that one is the header | no header → columns `column_1…`, warning |
-| Decimal mark | the only mark under which every number cell of the numeric columns parses (text such as `NaN` is ignored); at least one value must be unambiguous. Gamry files: columns are compared within each table | ambiguity |
+| Decimal mark | the only mark under which every number cell of the numeric columns parses (text such as `NaN` and cells with a missing-value code declared in the template are ignored); at least one value must be unambiguous. Gamry files: columns are compared within each table | ambiguity |
 
 Line accounting for the generic reader: lines above the header are `meta` or
 `blank`; header and unit rows are `header`; from the first data row on, a line

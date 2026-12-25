@@ -23,6 +23,14 @@ prepared for that release.
 - `examples/quickstart.ipynb`: the Python interface on the demo files and a
   Gamry voltammogram, including an incomplete file and template drift. A test
   runs it and checks that its saved outputs are current.
+- Missing-value codes: a template can list exact cell texts such as `NaN` or
+  `-999` under the optional key `missing_values` (`make-template --missing CODE`).
+  A matched cell in a mapped column is empty in the output, never `0`. The
+  provenance record counts it under the new key `missing_codes`, by code and
+  field; `missing_cells` still counts only empty source cells. Codes do not
+  take part in decimal mark detection. Zero is not accepted as a code, and each
+  use of a code that is a number gives a warning. Templates without the key
+  work as before; version 0.1.2 and older reject templates that have it.
 
 ### Changed
 - Package metadata: classifiers, project links (documentation, changelog,

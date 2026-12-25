@@ -428,6 +428,10 @@ def detect_decimal(rows: Sequence[Sequence[str]]) -> tuple[DecimalMark | None, l
     return decide_decimal(numeric_cells(rows))
 
 
+# Every ambiguity about the decimal mark starts like this.
+DECIMAL_AMBIGUITY = "decimal mark: "
+
+
 def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]:
     """Decide the decimal mark from number cells, e.g. those of several tables.
 
@@ -444,12 +448,12 @@ def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]
     else:
         fitting = [m for m in DECIMAL_MARKS if all(is_number(c, m) for c in cells)]
     if not fitting:
-        return None, ["decimal mark: values do not parse with a single decimal mark"]
+        return None, [f"{DECIMAL_AMBIGUITY}values do not parse with a single decimal mark"]
     mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark
     if not any(_unambiguous(c) for c in marked):
         example = marked[0].strip()
         return None, [
-            f"decimal mark: every value with a separator (e.g. {example!r}) could also "
+            f"{DECIMAL_AMBIGUITY}every value with a separator (e.g. {example!r}) could also "
             f"use {mark!r} as a thousands separator"
         ]
     return mark, []
