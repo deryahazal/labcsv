@@ -17,7 +17,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from labcsv.numbers import AmbiguousNumber, DecimalMark, NumberParseError, parse_number
+from labcsv.numbers import (
+    DECIMAL_MARKS,
+    OTHER_MARK,
+    DecimalMark,
+    NumberParseError,
+    is_number,
+    parse_number,
+    surely_all_numbers,
+)
 
 DELIMITERS: tuple[str, ...] = (",", ";", "\t")
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
@@ -125,8 +133,16 @@ def split_lines(text: str) -> tuple[list[str], str]:
 # --------------------------------------------------------------------------- rows and cells
 
 
+# Without these characters the CSV rules are a plain split at the delimiter.
+# Long lines go to the csv module too, because it limits the field size.
+_NEEDS_CSV = re.compile(r'["\r\n\x00]')
+_PLAIN_LINE = 10_000
+
+
 def split_row_checked(line: str, delimiter: str) -> tuple[tuple[str, ...] | None, str | None]:
     """Split one line with CSV quoting rules; ``(None, reason)`` if it cannot be split."""
+    if len(line) <= _PLAIN_LINE and line and _NEEDS_CSV.search(line) is None:
+        return tuple(line.split(delimiter)), None
     try:
         rows = list(csv.reader([line], delimiter=delimiter, quotechar='"', strict=True))
     except csv.Error as exc:
@@ -146,13 +162,7 @@ def split_row(line: str, delimiter: str) -> tuple[str, ...] | None:
 
 def is_numeric_cell(cell: str) -> bool:
     """True if the cell is a number under at least one decimal-mark reading."""
-    try:
-        parse_number(cell)
-    except AmbiguousNumber:
-        return True
-    except NumberParseError:
-        return False
-    return True
+    return is_number(cell)
 
 
 def is_missing_token(cell: str) -> bool:
@@ -373,14 +383,6 @@ def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout
 # --------------------------------------------------------------------------- decimal mark
 
 
-def _parses(cell: str, mark: DecimalMark) -> bool:
-    try:
-        parse_number(cell, mark)
-    except NumberParseError:
-        return False
-    return True
-
-
 def _unambiguous(cell: str) -> bool:
     try:
         parse_number(cell)
@@ -402,6 +404,9 @@ def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
     cells: list[str] = []
     for col in range(width):
         column = [r[col] for r in rows if col < len(r) and r[col].strip()]
+        if surely_all_numbers(column):  # the usual case, much faster than one by one
+            cells.extend(column)
+            continue
         numbers: list[str] = []
         missing = 0
         for c in column:
@@ -432,7 +437,12 @@ def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]
     marked = [c for c in cells if "." in c or "," in c]
     if not marked:
         return None, []
-    fitting: list[DecimalMark] = [m for m in (".", ",") if all(_parses(c, m) for c in cells)]
+    if surely_all_numbers(cells):
+        # Then a mark fits exactly when no cell contains the other one.
+        text = "".join(marked)
+        fitting = [m for m in DECIMAL_MARKS if OTHER_MARK[m] not in text]
+    else:
+        fitting = [m for m in DECIMAL_MARKS if all(is_number(c, m) for c in cells)]
     if not fitting:
         return None, ["decimal mark: values do not parse with a single decimal mark"]
     mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark

@@ -12,7 +12,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from labcsv.numbers import AmbiguousNumber, NumberParseError, parse_number
+from labcsv.numbers import (
+    AmbiguousNumber,
+    NumberParseError,
+    is_number,
+    parse_number,
+    surely_all_numbers,
+)
 
 D = Decimal
 
@@ -170,3 +176,57 @@ def test_thousands_separator_is_never_removed(value: Decimal, mark: str) -> None
     for decimal in (None, mark):
         with pytest.raises(NumberParseError):
             parse_number(grouped, decimal)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------- is_number
+
+cell_texts = st.one_of(
+    st.text(alphabet="0123456789.,eE+-\u2212 \u00a0Na", max_size=12),
+    spelled().map(lambda case: case[1]),
+    st.text(max_size=6),
+)
+
+
+def _read(text: str, decimal: str | None) -> bool:
+    """The definition of is_number(), written out with parse_number()."""
+    try:
+        parse_number(text, decimal)  # type: ignore[arg-type]
+    except AmbiguousNumber:
+        return True
+    except NumberParseError:
+        return False
+    return True
+
+
+@given(cell_texts, st.sampled_from([None, ".", ","]))
+def test_is_number_agrees_with_parse_number(text: str, decimal: str | None) -> None:
+    assert is_number(text, decimal) is _read(text, decimal)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("text", "any_mark", "dot", "comma"),
+    [
+        ("1.5", True, True, False),
+        ("1,5E\u22124", True, False, True),
+        ("\u22121", True, True, True),
+        (" 1,234 ", True, False, True),  # ambiguous, but a number under each reading
+        (".5", True, True, False),
+        ("5,", True, False, True),
+        ("1.234,5", False, False, False),
+        ("1.2.3", False, False, False),
+        (".", False, False, False),
+        ("", False, False, False),
+        ("NaN", False, False, False),
+        ("1E", False, False, False),
+        ("\uff11", False, False, False),  # full-width digit
+        ("1E999999999", True, True, True),  # nine exponent digits: left to parse_number
+    ],
+)
+def test_is_number(text: str, any_mark: bool, dot: bool, comma: bool) -> None:
+    assert (is_number(text), is_number(text, "."), is_number(text, ",")) == (any_mark, dot, comma)
+
+
+@given(st.lists(cell_texts, max_size=5))
+def test_surely_all_numbers_is_never_wrong(cells: list[str]) -> None:
+    if surely_all_numbers(cells):
+        assert all(_read(c, None) for c in cells)

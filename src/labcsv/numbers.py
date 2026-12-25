@@ -18,10 +18,13 @@ number or raises. It never returns a different number.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import Literal
 
 DecimalMark = Literal[".", ","]
+DECIMAL_MARKS: tuple[DecimalMark, ...] = (".", ",")
+OTHER_MARK: dict[DecimalMark, DecimalMark] = {".": ",", ",": "."}
 
 MINUS_SIGNS = frozenset({"-", "\u2212"})
 
@@ -36,6 +39,13 @@ _CELL = re.compile(
 # A mantissa that could also be read as an integer with one thousands separator.
 _THOUSANDS_LIKE = re.compile(r"[1-9][0-9]{0,2}[.,][0-9]{3}")
 _PLAIN = re.compile(r"[0-9]*\.?[0-9]*")
+# Every cell that matches is a number under at least one decimal mark: it has a
+# digit and at most one separator. A longer exponent is left to parse_number(),
+# because Decimal refuses exponents beyond a platform limit.
+_SURELY_NUMBER = re.compile(
+    r"[+\-\u2212]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+\-\u2212]?[0-9]{1,8})?"
+)
+_DIGIT = re.compile(r"[0-9]")
 
 
 class NumberParseError(ValueError):
@@ -120,6 +130,34 @@ def parse_number(text: str, decimal: DecimalMark | None = None) -> Decimal:
     if has_exponent:
         literal += "E" + _sign(m["exp_sign"]) + m["exp"]
     return Decimal(literal)
+
+
+def is_number(text: str, decimal: DecimalMark | None = None) -> bool:
+    """True if :func:`parse_number` reads the cell, or finds it ambiguous.
+
+    Same answer as calling :func:`parse_number`, without building the value.
+    Format detection asks this about every cell of a file, so the common case
+    is one pattern match; anything unusual still goes to :func:`parse_number`.
+    """
+    if _SURELY_NUMBER.fullmatch(text.strip()) is not None:
+        return decimal is None or OTHER_MARK[decimal] not in text
+    if _DIGIT.search(text) is None:  # e.g. the dots of the Gamry "Over" column
+        return False
+    try:
+        parse_number(text, decimal)
+    except AmbiguousNumber:
+        return True
+    except NumberParseError:
+        return False
+    return True
+
+
+def surely_all_numbers(cells: Iterable[str]) -> bool:
+    """True if one pattern match per cell shows that every cell is a number.
+
+    False decides nothing: ask :func:`is_number` about each cell then.
+    """
+    return all(map(_SURELY_NUMBER.fullmatch, map(str.strip, cells)))
 
 
 def _sign(symbol: str | None) -> str:

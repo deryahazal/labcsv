@@ -29,6 +29,10 @@ prepared for that release.
   issues, DOI) and an explicit sdist file list.
 - README: install from PyPI; links work on the PyPI page.
 - CI builds the package and checks its metadata with `twine check --strict`.
+- Reading large files is faster. Format detection recognises a number with one
+  pattern match instead of building its value, and splits unquoted lines
+  directly. Every row is still examined, and the detected format, the
+  ambiguities and the results are the same as before.
 
 ## [0.1.2] - 2026-12-01
 

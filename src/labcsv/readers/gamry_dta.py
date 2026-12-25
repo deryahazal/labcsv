@@ -145,6 +145,9 @@ class GamryDtaReader:
                 continue
 
             if table is not None and raw.startswith(_TAB):
+                if table.phase == "data":
+                    _add_data(table, number, raw, fields[1:], source)
+                    continue
                 cells = tuple(c.strip() for c in fields[1:])
                 if table.phase == "header":
                     table.columns, table.header_line, table.phase = cells, number, "units"
@@ -159,10 +162,8 @@ class GamryDtaReader:
                     table.unit_line, table.phase = number, "data"
                     table.line_indexes.append(len(source))
                     add(number, raw, LineKind.HEADER, table.name)
-                elif table.phase == "units":
-                    table.phase = "data"  # numeric or wrong width: there is no unit row
-                    _add_data(table, number, raw, fields[1:], source)
                 else:
+                    table.phase = "data"  # numeric or wrong width: there is no unit row
                     _add_data(table, number, raw, fields[1:], source)
                 continue
 

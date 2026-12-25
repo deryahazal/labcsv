@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import codecs
+import csv
 import time
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
+from labcsv.numbers import AmbiguousNumber, NumberParseError, parse_number
 from labcsv.sniff import (
     analyse,
     decode_bytes,
     detect_decimal,
     detect_delimiter,
+    is_missing_token,
     is_numeric_cell,
     looks_like_unit_row,
     sniff,
@@ -199,6 +204,80 @@ def test_decimal_undecided_with_mixed_marks() -> None:
 
 def test_one_unambiguous_value_decides_the_mark() -> None:
     assert detect_decimal([("1,234",), ("0,5",)]) == (",", [])
+
+
+@pytest.mark.parametrize(
+    ("last", "decimal", "reason"),
+    [
+        ("0,5", ",", None),  # decides the mark for all rows above it
+        ("0.5", None, "single decimal mark"),  # contradicts them
+        ("NaN", None, "thousands separator"),  # says nothing
+    ],
+)
+def test_the_last_row_counts_as_much_as_the_first(
+    last: str, decimal: str | None, reason: str | None
+) -> None:
+    found, ambiguities = detect_decimal([("1,234",)] * 5000 + [(last,)])
+    assert found == decimal
+    assert len(ambiguities) == (0 if reason is None else 1)
+    assert reason is None or reason in ambiguities[0]
+
+
+def _reading(cell: str, mark: str | None) -> str:
+    try:
+        parse_number(cell, mark)  # type: ignore[arg-type]
+    except AmbiguousNumber:
+        return "ambiguous"
+    except NumberParseError:
+        return "no"
+    return "yes"
+
+
+def _slow_detect_decimal(rows: list[tuple[str, ...]]) -> tuple[str | None, list[str]]:
+    """The rule of docs/data-contract.md, one parse_number() call at a time."""
+    numbers: list[str] = []
+    for column in zip(*rows, strict=True):
+        filled = [c for c in column if c.strip()]
+        found = [c for c in filled if _reading(c, None) != "no"]
+        missing = [c for c in filled if c not in found and is_missing_token(c)]
+        if found and 2 * (len(found) + len(missing)) >= len(filled):
+            numbers += found
+    marked = [c for c in numbers if "." in c or "," in c]
+    if not marked:
+        return None, []
+    fitting = [m for m in (".", ",") if all(_reading(c, m) == "yes" for c in numbers)]
+    if not fitting:
+        return None, ["decimal mark: values do not parse with a single decimal mark"]
+    if all(_reading(c, None) == "ambiguous" for c in marked):
+        return None, [
+            f"decimal mark: every value with a separator (e.g. {marked[0].strip()!r}) could "
+            f"also use {fitting[0]!r} as a thousands separator"
+        ]
+    return fitting[0], []
+
+
+table_cells = st.one_of(
+    st.sampled_from(
+        "1.5|1,5|0,25|1,234|12.345|7|-3|1,5E-004|1.234E3|\u22120,5| 1.5 "
+        "|NaN|-|n/a||  |x|1.2.3|1.234,5|.".split("|")
+    ),
+    st.text(alphabet="0123456789.,E-\u2212 ", max_size=8),
+)
+
+
+@given(st.integers(1, 3).flatmap(lambda n: st.lists(st.tuples(*[table_cells] * n), max_size=8)))
+def test_detect_decimal_agrees_with_the_written_rule(rows: list[tuple[str, ...]]) -> None:
+    assert detect_decimal(rows) == _slow_detect_decimal(rows)
+
+
+@given(st.text(alphabet='ab1.,;\t" \r\n\x00', max_size=12), st.sampled_from([",", ";", "\t"]))
+def test_split_row_agrees_with_the_csv_module(line: str, delimiter: str) -> None:
+    try:
+        rows = list(csv.reader([line], delimiter=delimiter, strict=True))
+    except csv.Error:
+        assert split_row(line, delimiter) is None
+    else:
+        assert split_row(line, delimiter) == (tuple(rows[0]) if len(rows) == 1 else None)
 
 
 # --------------------------------------------------------------------------- whole files
