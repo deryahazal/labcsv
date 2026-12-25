@@ -79,6 +79,9 @@ _BOMS: tuple[tuple[bytes, str], ...] = (
 )
 
 
+CP1252_FALLBACK = "not valid UTF-8; decoded as cp1252"
+
+
 def decode_bytes(data: bytes) -> Decoded:
     """Decode with BOM, then UTF-8, then cp1252, then latin-1. Fallbacks are warned."""
     for bom, encoding in _BOMS:
@@ -103,7 +106,7 @@ def decode_bytes(data: bytes) -> Decoded:
         pass
     try:
         text = data.decode("cp1252")
-        warnings.append("not valid UTF-8; decoded as cp1252")
+        warnings.append(CP1252_FALLBACK)
         return Decoded(text, "cp1252", False, tuple(warnings))
     except UnicodeDecodeError:
         warnings.append("not valid UTF-8 or cp1252; decoded as latin-1")

@@ -8,12 +8,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from labcsv.readers.base import ParsedFile, Reader
+from labcsv.readers.biologic_mpt import BiologicMptReader
 from labcsv.readers.gamry_dta import GamryDtaReader
 from labcsv.readers.generic import GenericReader
 from labcsv.sniff import decode_bytes
 
 # Most specific first; the generic reader accepts any delimited numeric table.
-READERS: tuple[Reader, ...] = (GamryDtaReader(), GenericReader())
+READERS: tuple[Reader, ...] = (GamryDtaReader(), BiologicMptReader(), GenericReader())
 _HEAD_BYTES = 64 * 1024
 
 

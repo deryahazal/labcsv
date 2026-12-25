@@ -7,9 +7,10 @@ warnings. With the same input and settings, every field except
 ``created_utc`` is identical between runs.
 
 With ``redact=True`` values that can identify people, places or instruments
-(operator names, serial numbers, absolute paths) are masked wherever they
-appear: metadata, conditions, conflicts, problems, warnings, and (in
-``labcsv.batch``) the summary.
+(operator names, serial numbers, absolute paths; for EC-Lab files also file
+names, addresses and comments) are masked wherever they appear: metadata,
+conditions, conflicts, problems, warnings, and (in ``labcsv.batch``) the
+summary.
 """
 
 from __future__ import annotations
@@ -31,6 +32,26 @@ from labcsv.template import Template, select_blocks
 REDACTED = "[redacted]"
 # Metadata keys (case-insensitive substrings) masked by --redact.
 _SENSITIVE_KEY = re.compile(r"SERIAL|OPERATOR|USER|AUTHOR|OWNER|PSTAT|COMPUTER|HOST", re.I)
+# Metadata names masked for one reader only, compared as a whole. A key such as
+# "Saved on / File" or "Comments #2" is taken apart into its names first.
+_SENSITIVE_NAMES: dict[str, frozenset[str]] = {
+    "biologic_mpt": frozenset(
+        {
+            "User",
+            "File",
+            "Directory",
+            "Host",
+            "Address",
+            "Device",
+            "Run on channel",
+            "Loaded Setting File",
+            "Comments",
+        }
+    ),
+}
+_REPEAT_SUFFIX = re.compile(r" #[0-9]+$")
+# The serial number inside "SP-200 (SN 0763)", masked also on its own.
+_SERIAL = re.compile(r"\bSN\s*[^\s()]+")
 # Values that look like absolute paths: C:\..., \\server\..., /home/...
 _ABSOLUTE_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 # Absolute paths inside free text (problem messages, exception text). A path
@@ -46,6 +67,7 @@ _PATH_IN_TEXT = re.compile(
 # number, so that "line 1000" or "1.2024" survive a serial number 1000 or 2024.
 _MIN_BARE = 4
 _HAS_LETTER = re.compile(r"[^\W\d_]")
+_IP_ADDRESS = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
 
 
 class Redactor:
@@ -54,7 +76,8 @@ class Redactor:
     The values come from sensitive metadata keys, values that are absolute
     paths, and conditions whose name or file key is sensitive (``--set
     operator=...``). Free text (problems, warnings, the summary) is masked by
-    value, and absolute paths in it are masked by pattern.
+    value, and absolute paths in it are masked by pattern. ``reader`` adds the
+    names that are sensitive in the files of that reader.
     """
 
     def __init__(
@@ -62,28 +85,36 @@ class Redactor:
         meta: Mapping[str, MetaValue] | None = None,
         conditions: Mapping[str, ConditionValue] | None = None,
         conflicts: Mapping[str, tuple[ConditionValue, ...]] | None = None,
+        reader: str | None = None,
     ) -> None:
-        values = {mv.value.strip() for k, mv in (meta or {}).items() if self._hides(k, mv.value)}
+        self._names = _SENSITIVE_NAMES.get(reader or "", frozenset())
+        values = {mv.value.strip() for k, mv in (meta or {}).items() if self.hides(k, mv.value)}
         for name, c in (conditions or {}).items():
             if self.sensitive_condition(name, c):
                 values.add(c.value.strip())
         for name, cs in (conflicts or {}).items():
             values.update(c.value.strip() for c in cs if self.sensitive_condition(name, c))
+        if self._names:
+            values |= {m[0] for v in values for m in _SERIAL.finditer(v)}
         values.discard("")
         self.values = sorted(values, key=len, reverse=True)
 
-    @staticmethod
-    def _hides(key: str, value: str) -> bool:
-        return bool(_SENSITIVE_KEY.search(key) or _ABSOLUTE_PATH.match(value.strip()))
+    def _sensitive_key(self, key: str) -> bool:
+        names = (_REPEAT_SUFFIX.sub("", part) for part in key.split(" / "))
+        return bool(_SENSITIVE_KEY.search(key)) or any(n in self._names for n in names)
+
+    def hides(self, key: str, value: str) -> bool:
+        """The value of this metadata key must not be shown."""
+        return self._sensitive_key(key) or bool(_ABSOLUTE_PATH.match(value.strip()))
 
     def sensitive_condition(self, name: str, c: ConditionValue) -> bool:
-        return self._hides(name, c.value) or bool(c.file_key and _SENSITIVE_KEY.search(c.file_key))
+        return self.hides(name, c.value) or bool(c.file_key and self._sensitive_key(c.file_key))
 
     def text(self, text: str) -> str:
         """Mask sensitive values (quoted, or as whole tokens) and absolute paths."""
         for v in self.values:
             text = text.replace(repr(v), repr(REDACTED))
-            if len(v) >= _MIN_BARE and _HAS_LETTER.search(v):
+            if len(v) >= _MIN_BARE and (_HAS_LETTER.search(v) or _IP_ADDRESS.fullmatch(v)):
                 text = re.sub(rf"(?<![\w.]){re.escape(v)}(?![\w.])", REDACTED, text)
         return _PATH_IN_TEXT.sub(_mask_path, text)
 
@@ -100,7 +131,7 @@ def _mask_path(m: re.Match[str]) -> str:
 
 
 def redactor_for(pf: ParsedFile, result: ConversionResult) -> Redactor:
-    return Redactor(pf.meta, result.conditions, result.conflicts)
+    return Redactor(pf.meta, result.conditions, result.conflicts, pf.reader)
 
 
 def sha256_file(path: Path) -> str:
@@ -121,12 +152,12 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _metadata(meta: Mapping[str, MetaValue], redact: bool) -> dict[str, Any]:
+def _metadata(meta: Mapping[str, MetaValue], r: Redactor | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, mv in meta.items():
         value = mv.value
-        if redact and (_SENSITIVE_KEY.search(key) or _ABSOLUTE_PATH.match(value.strip())):
-            value = REDACTED
+        if r is not None:
+            value = REDACTED if r.hides(key, value) else r.text(value)
         out[key] = {"value": value, "line": mv.line}
     return out
 
@@ -197,7 +228,7 @@ def build_record(
         "aux_columns": list(result.aux_columns),
         "conditions": {k: condition(k, c) for k, c in result.conditions.items()},
         "conflicts": {k: [condition(k, c) for c in cs] for k, cs in result.conflicts.items()},
-        "metadata": _metadata(pf.meta, redact),
+        "metadata": _metadata(pf.meta, r),
         "redacted": redact,
         "lines": {
             "total": counts.total,

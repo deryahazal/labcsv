@@ -542,6 +542,14 @@ GAMRY_PINNED = {
     "gamry_current_convention": "CONVENTION",
     "gamry_ir_compensation": "IRCOMP",
 }
+# Column names that EC-Lab uses for the measured quantities. The current is
+# either instantaneous (I) or averaged (<I>), depending on the technique and its
+# settings. control/V is the potential that was set, not measured.
+BIOLOGIC_DEFAULT_MAP = {"time_s": "time/s", "potential_V": "Ewe/V"}
+BIOLOGIC_CURRENTS = ("I/mA", "<I>/mA")
+BIOLOGIC_PINNED = {"technique": "Technique"}
+# Readers whose files have default columns and setup keys to pin.
+_PINNED = {"gamry_dta": GAMRY_PINNED, "biologic_mpt": BIOLOGIC_PINNED}
 _FILENAME = re.compile(r"(?P<id>.+)\.v(?P<version>[0-9]+)\.json")
 
 
@@ -551,6 +559,36 @@ def parse_template_filename(name: str) -> tuple[str, int]:
     if m is None:
         raise TemplateError([f"template file name must look like <id>.v<version>.json: {name!r}"])
     return m["id"], int(m["version"])
+
+
+def _default_map(reader: str, first: Block) -> dict[str, str]:
+    """The measured columns of an instrument format, if the table has them all."""
+    if reader == "gamry_dta":
+        wanted = GAMRY_DEFAULT_MAP
+    elif reader == "biologic_mpt":
+        currents = [c for c in BIOLOGIC_CURRENTS if c in first.columns]
+        if len(currents) > 1:
+            fixed = " ".join(f'--map "{t}={c}"' for t, c in BIOLOGIC_DEFAULT_MAP.items())
+            options = " or ".join(f'--map "current_A={c}"' for c in currents)
+            raise TemplateError(
+                [
+                    f"table {first.id} has both {' and '.join(currents)} (instantaneous and "
+                    f"averaged current); choose one: {fixed} and {options}"
+                ]
+            )
+        current = currents[0] if currents else " or ".join(BIOLOGIC_CURRENTS)
+        wanted = {**BIOLOGIC_DEFAULT_MAP, "current_A": current}
+    else:
+        raise TemplateError(["map the columns with --map TARGET=COLUMN"])
+    absent = [f"{c} ({t})" for t, c in wanted.items() if c not in first.columns]
+    if absent:
+        raise TemplateError(
+            [
+                f"table {first.id} has no column {', '.join(absent)}; "
+                "choose another table with --tables or map the columns with --map"
+            ]
+        )
+    return dict(wanted)
 
 
 def template_from_file(
@@ -573,9 +611,10 @@ def template_from_file(
     gives a unit, the template is rejected and the problem names the field.
     The result is validated exactly like a template loaded from disk.
 
-    Metadata keys in ``pins`` (plus the Gamry setup keys in ``GAMRY_PINNED``
-    for Gamry files) become conditions with ``from_file``: their value in this
-    file is stored, and a later file with a different value needs review.
+    Metadata keys in ``pins`` (plus the setup keys in ``GAMRY_PINNED`` or
+    ``BIOLOGIC_PINNED`` for files of these instruments) become conditions with
+    ``from_file``: their value in this file is stored, and a later file with a
+    different value needs review.
 
     ``missing_values`` are the texts that stand for "no value" in the mapped
     columns; they are left out when the decimal mark is decided.
@@ -593,17 +632,7 @@ def template_from_file(
             ]
         )
     if mapping is None or not mapping:
-        if pf.reader != "gamry_dta":
-            raise TemplateError(["map the columns with --map TARGET=COLUMN"])
-        mapping = {t: c for t, c in GAMRY_DEFAULT_MAP.items() if c in first.columns}
-        absent = [f"{c} ({t})" for t, c in GAMRY_DEFAULT_MAP.items() if c not in first.columns]
-        if absent:
-            raise TemplateError(
-                [
-                    f"table {first.id} has no column {', '.join(absent)}; "
-                    "choose another table with --tables or map the columns with --map"
-                ]
-            )
+        mapping = _default_map(pf.reader, first)
     units = units or {}
     row = dict(zip(first.columns, first.units, strict=True)) if first.units else {}
 
@@ -627,9 +656,7 @@ def template_from_file(
     for target in units:
         if target not in mapping:
             problems.append(f"--unit {target}: field is not mapped")
-    pinned: dict[str, str] = {}
-    if pf.reader == "gamry_dta":
-        pinned.update({n: k for n, k in GAMRY_PINNED.items() if k in pf.meta})
+    pinned = {n: k for n, k in _PINNED.get(pf.reader, {}).items() if k in pf.meta}
     for key in pins:
         if key not in pf.meta:
             problems.append(f"--pin {key}: no such metadata key in this file")
