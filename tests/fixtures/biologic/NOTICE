@@ -1,0 +1,58 @@
+The .mpt files in this folder are BioLogic EC-Lab text exports from public
+sources, copied byte-for-byte and unchanged. They keep the licences given here;
+the MIT licence of LabCSV does not apply to them.
+
+1. ixdat-large-test-files
+   Files:   multiple_techniques_dataset_01_05_CA_C01.mpt
+            multiple_techniques_dataset_01_07_ZIR_C01.mpt
+            2022-09-19 11_27_59 test-21_01_01_CV_C01.mpt
+   Source:  https://github.com/ixdat/ixdat-large-test-files
+   Commit:  ce61dfd0ebbb5e8936e907f8dc3ebc216435f2e7
+   Paths:   biologic_multiple_techniques_dataset/ (first two files)
+            zilien_version_2/2022-09-19 11_27_59 test-1/ (third file)
+   License: MIT, see LICENSE.ixdat-large-test-files in this folder
+
+2. galvani test data
+   File:    v1150_CA.mpt
+   Source:  https://github.com/echemdata/galvani
+   Commit:  d4a5f444b16eae57d2edfad6df774ead95c92fd6
+   Path:    tests/testdata/v1150/
+   License: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/,
+            see LICENSE.CC-BY-4.0 in this folder
+   The program galvani is under the GPL. Its test data are not: the file
+   .reuse/dep5 of that repository states
+       Files: tests/testdata/*
+       Copyright: 2010-2014 Christopher Kerr
+       License: CC-BY-4.0
+   Only this data file was taken; no code of galvani is used in LabCSV.
+
+3. Zenodo record 7245929
+   File:    RDE_Butyl_ORR.mpt
+   Source:  https://doi.org/10.7280/D1MH5Z
+   License: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+
+SHA-256 (as downloaded on 2026-12-25):
+0821f0b02f8ba558f1fcbf161eb506a62f13083c7da28d401db08137d7e78f1a  multiple_techniques_dataset_01_05_CA_C01.mpt
+9c873af93a885bce9f98f521d47245edf991e65d66d3a7d4ea815da013a528c5  multiple_techniques_dataset_01_07_ZIR_C01.mpt
+3b3fadaffbca8faf49e245ac761e34f5e564139df83ef36cc7bf26c80f81435f  2022-09-19 11_27_59 test-21_01_01_CV_C01.mpt
+20de12cd1a157887aacd22c805d7f4e17e256c22aed0d4bc03c9912427df8297  v1150_CA.mpt
+e998c0dc3b3926d7ecc09ea866607e7c547cbde7bb72121b9d5624c958e5ce48  RDE_Butyl_ORR.mpt
+
+Notes on the content (checked by hand):
+- multiple_techniques_dataset_01_05_CA_C01.mpt: chronoamperometry with three
+  potential steps (column Ns), dot decimal, 204 rows, no loop block; the column
+  "error" is 1 on lines 62, 72, 169 and 170.
+- 2022-09-19 11_27_59 test-21_01_01_CV_C01.mpt: cyclic voltammetry, one cycle,
+  comma decimal, 1170 rows, no loop block.
+- v1150_CA.mpt: chronoamperometry, comma decimal, 80 rows, loop block with four
+  loops; the user name and file name were masked with *** by its authors.
+- multiple_techniques_dataset_01_07_ZIR_C01.mpt: column header without any data
+  row (the technique did not run).
+- RDE_Butyl_ORR.mpt: exported without signature line and preamble, so line 1 is
+  the column header. LabCSV does not support this form.
+- All files use CRLF line endings, a single-byte encoding (cp1252) and one
+  extra tab at the end of the column header.
+- The files with a preamble contain instrument serial numbers, a host address
+  and a folder path of the measuring computer, as published by their authors.
+
+The files must stay byte-for-byte identical (see .gitattributes).
