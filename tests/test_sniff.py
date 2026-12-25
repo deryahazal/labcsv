@@ -11,7 +11,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from labcsv.numbers import AmbiguousNumber, NumberParseError, parse_number
+from labcsv.numbers import AmbiguousNumber, NumberOutOfRange, NumberParseError, parse_number
 from labcsv.sniff import (
     analyse,
     decode_bytes,
@@ -182,6 +182,7 @@ def test_single_column_is_not_a_table() -> None:
         ([("1.5", "x"), ("2.5", "y")], ".", []),  # text column is ignored
         ([("1.5", "NaN"), ("2.5", "0.5"), ("NaN", "0.25")], ".", []),  # NaN says nothing
         ([("0,5", "-"), ("1,5", "-"), ("2,5", "3,5")], ",", []),
+        ([("1,234",), ("1,5E9999999999999999999",)], ",", []),  # out of range, clear mark
     ],
 )
 def test_detect_decimal(
@@ -228,6 +229,8 @@ def _reading(cell: str, mark: str | None) -> str:
         parse_number(cell, mark)  # type: ignore[arg-type]
     except AmbiguousNumber:
         return "ambiguous"
+    except NumberOutOfRange:
+        return "yes"
     except NumberParseError:
         return "no"
     return "yes"
@@ -259,7 +262,7 @@ def _slow_detect_decimal(rows: list[tuple[str, ...]]) -> tuple[str | None, list[
 table_cells = st.one_of(
     st.sampled_from(
         "1.5|1,5|0,25|1,234|12.345|7|-3|1,5E-004|1.234E3|\u22120,5| 1.5 "
-        "|NaN|-|n/a||  |x|1.2.3|1.234,5|.".split("|")
+        "|1.5E9999999999999999999|NaN|-|n/a||  |x|1.2.3|1.234,5|.".split("|")
     ),
     st.text(alphabet="0123456789.,E-\u2212 ", max_size=8),
 )

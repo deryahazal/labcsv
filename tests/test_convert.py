@@ -121,6 +121,35 @@ def test_unparseable_cell_needs_review(tmp_path: Path) -> None:
     assert "line 3, column 'I/mA'" in p.describe()
 
 
+@pytest.mark.parametrize(
+    ("cell", "reason"),
+    [
+        ("1E9999999999999999999", "exponent out of range"),
+        ("-1,5E-9999999999999999999", "exponent out of range"),
+        ("0E9999999999999999999", "exponent out of range"),
+        ("1E400", "outside the range"),  # would be infinite in a float64 column
+        ("1,5E-400", "outside the range"),  # would be zero
+    ],
+)
+@pytest.mark.parametrize("rows", ["0;{};1,5\n1;0,2;3\n", "1;0,2;3\n0;{};1,5\n", "0;{};1,5\n"])
+def test_a_value_out_of_range_needs_review(
+    tmp_path: Path, rows: str, cell: str, reason: str
+) -> None:
+    r = _convert(tmp_path, "t/s;E/V;I/mA\n" + rows.format(cell), _template())
+    assert r.status is Status.NEEDS_REVIEW
+    line = 3 if rows.startswith("1") else 2
+    assert [(p.line, p.column) for p in r.problems] == [(line, "E/V")]
+    assert reason in r.problems[0].reason
+    assert r.points[line - 2].values["potential_V"] is None
+
+
+def test_an_unmapped_column_may_hold_any_exponent(tmp_path: Path) -> None:
+    t = _template(signature={"header": ["t/s", "E/V", "I/mA", "x"]})
+    r = _convert(tmp_path, "t/s;E/V;I/mA;x\n0;0,1;1,5;1E9999999999999999999\n", t)
+    assert r.status is Status.CONVERTED
+    assert r.points[0].aux["x"] == "1E9999999999999999999"
+
+
 def test_issue_line_is_never_dropped_silently(tmp_path: Path) -> None:
     r = _convert(tmp_path, "t/s;E/V;I/mA\n0;0,1;1\n1;0,2\n2;0,3;3\n", _template())
     assert r.status is Status.NEEDS_REVIEW

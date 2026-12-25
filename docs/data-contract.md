@@ -38,7 +38,7 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
+| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
 | `unsupported` | No table, or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 
@@ -167,5 +167,12 @@ is kept. Lines are never dropped.
 - Negative sign: `-` (U+002D) and `−` (U+2212).
 - Scientific notation is accepted with either decimal mark (`1,5E-004`).
 - Thousands separators are never removed without an explicit decision.
+- An exponent of more than six digits, leading zeros aside, is out of range,
+  also after a zero (`0E9999999`). For format detection such a cell still counts
+  as a number, so its row stays a data row and the problem names the cell.
+- The SI value must be zero or have a size of at least `1E-307` and below
+  `1E+308`. Outside this range a float64 column would hold infinity, zero or a
+  value with fewer digits. The file is `needs_review`. Neither limit depends on
+  the platform.
 - A value whose meaning depends on the decimal mark (`1,234`) needs a
   profile, template or user decision; otherwise the file is `needs_review`.

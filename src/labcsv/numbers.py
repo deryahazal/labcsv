@@ -8,7 +8,8 @@ Issue #5. Rules (docs/data-contract.md):
 - never strip a thousands separator: a cell that contains one is rejected
   unless a later, explicit decision handles it;
 - a value such as ``1,234`` whose meaning depends on the decimal mark raises
-  :class:`AmbiguousNumber` unless the caller passes ``decimal``.
+  :class:`AmbiguousNumber` unless the caller passes ``decimal``;
+- an exponent of more than six digits raises :class:`NumberOutOfRange`.
 
 The safety property tested in ``tests/test_numbers.py``: for any number written
 in any supported spelling, :func:`parse_number` either returns exactly that
@@ -39,13 +40,12 @@ _CELL = re.compile(
 # A mantissa that could also be read as an integer with one thousands separator.
 _THOUSANDS_LIKE = re.compile(r"[1-9][0-9]{0,2}[.,][0-9]{3}")
 _PLAIN = re.compile(r"[0-9]*\.?[0-9]*")
-# Every cell that matches is a number under at least one decimal mark: it has a
-# digit and at most one separator. A longer exponent is left to parse_number(),
-# because Decimal refuses exponents beyond a platform limit.
-_SURELY_NUMBER = re.compile(
-    r"[+\-\u2212]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+\-\u2212]?[0-9]{1,8})?"
-)
-_DIGIT = re.compile(r"[0-9]")
+# The spelling of a number under at least one decimal mark: a digit, at most one
+# separator, an optional exponent.
+_NUMBER = re.compile(r"[+\-\u2212]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+\-\u2212]?[0-9]+)?")
+# Decimal refuses exponents beyond a limit that depends on the platform (about
+# 4E+8 or 1E+18). This one is the same everywhere and far below both.
+_MAX_EXPONENT_DIGITS = 6
 
 
 class NumberParseError(ValueError):
@@ -71,6 +71,10 @@ class AmbiguousNumber(NumberParseError):
             "(thousands separator); set the decimal mark explicitly",
         )
         self.readings = readings
+
+
+class NumberOutOfRange(NumberParseError):
+    """The cell is written like a number, but its exponent is too long to read."""
 
 
 def parse_number(text: str, decimal: DecimalMark | None = None) -> Decimal:
@@ -126,6 +130,9 @@ def parse_number(text: str, decimal: DecimalMark | None = None) -> Decimal:
     if not _PLAIN.fullmatch(plain) or not any(c.isdigit() for c in plain):
         raise NumberParseError(text, "not a number")
 
+    if has_exponent and len(m["exp"].lstrip("0")) > _MAX_EXPONENT_DIGITS:
+        raise NumberOutOfRange(text, "exponent out of range")
+
     literal = _sign(m["sign"]) + plain
     if has_exponent:
         literal += "E" + _sign(m["exp_sign"]) + m["exp"]
@@ -133,31 +140,20 @@ def parse_number(text: str, decimal: DecimalMark | None = None) -> Decimal:
 
 
 def is_number(text: str, decimal: DecimalMark | None = None) -> bool:
-    """True if :func:`parse_number` reads the cell, or finds it ambiguous.
+    """True if the cell is written like a number.
 
-    Same answer as calling :func:`parse_number`, without building the value.
-    Format detection asks this about every cell of a file, so the common case
-    is one pattern match; anything unusual still goes to :func:`parse_number`.
+    These are the cells that :func:`parse_number` reads, finds ambiguous or
+    finds out of range. Format detection asks this about every cell of a file,
+    so it is one pattern match and builds no value.
     """
-    if _SURELY_NUMBER.fullmatch(text.strip()) is not None:
-        return decimal is None or OTHER_MARK[decimal] not in text
-    if _DIGIT.search(text) is None:  # e.g. the dots of the Gamry "Over" column
+    if _NUMBER.fullmatch(text.strip()) is None:
         return False
-    try:
-        parse_number(text, decimal)
-    except AmbiguousNumber:
-        return True
-    except NumberParseError:
-        return False
-    return True
+    return decimal is None or OTHER_MARK[decimal] not in text
 
 
-def surely_all_numbers(cells: Iterable[str]) -> bool:
-    """True if one pattern match per cell shows that every cell is a number.
-
-    False decides nothing: ask :func:`is_number` about each cell then.
-    """
-    return all(map(_SURELY_NUMBER.fullmatch, map(str.strip, cells)))
+def all_numbers(cells: Iterable[str]) -> bool:
+    """:func:`is_number` for every cell, much faster than one by one."""
+    return all(map(_NUMBER.fullmatch, map(str.strip, cells)))
 
 
 def _sign(symbol: str | None) -> str:

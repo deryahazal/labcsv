@@ -46,7 +46,7 @@ from labcsv.template import (
     select_blocks,
     signature_of,
 )
-from labcsv.units import InexactConversion, factor, split_reference, to_si
+from labcsv.units import InexactConversion, ValueOutOfRange, factor, split_reference, to_si
 
 
 class Status(str, Enum):
@@ -287,7 +287,7 @@ def _convert_block(
             try:
                 number = parse_number(text, mark)
                 values[report.target] = to_si(number, report.quantity, report.unit)
-            except (NumberParseError, InexactConversion) as exc:
+            except (NumberParseError, InexactConversion, ValueOutOfRange) as exc:
                 problems.append(Problem(str(exc), line=row.line, column=report.source))
                 values[report.target] = None
         aux = {c: row.cells[i] for c, i in aux_indexes.items()}

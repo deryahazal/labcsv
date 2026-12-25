@@ -12,7 +12,7 @@ reference is recorded separately by the caller.
 from __future__ import annotations
 
 import re
-from decimal import Decimal, Inexact, localcontext
+from decimal import Context, Decimal, Inexact, InvalidOperation
 
 MICRO = chr(0xB5)  # canonical spelling of the micro prefix
 _MICRO_VARIANTS = (chr(0xB5), chr(0x3BC), "u")
@@ -61,6 +61,25 @@ class UnknownUnit(ValueError):
         super().__init__(f"unknown {quantity} unit {unit!r} (known: {known})")
         self.quantity = quantity
         self.unit = unit
+
+
+# Fixed here, so that neither the platform nor a context set by the calling
+# program changes a result.
+_EXACT = Context(
+    prec=60,
+    Emin=-999_999,
+    Emax=999_999,
+    capitals=1,
+    clamp=0,
+    traps=[Inexact, InvalidOperation],
+)
+# Output columns are float64 for every reader of the table. Values from 1E-307
+# up to, but not including, 1E+308 fit without becoming infinite or zero.
+_FLOAT_EXPONENTS = range(-307, 308)
+
+
+class ValueOutOfRange(ArithmeticError):
+    """The SI value is too large or too small for a float64 column."""
 
 
 class InexactConversion(ArithmeticError):
@@ -128,12 +147,23 @@ def factor(quantity: str, unit: str) -> Decimal:
 
 
 def to_si(value: Decimal, quantity: str, unit: str) -> Decimal:
-    """Convert exactly to the SI base unit; raise instead of rounding."""
+    """Convert exactly to the SI base unit; raise instead of rounding.
+
+    A result that a float64 column would turn into infinity or zero raises
+    :class:`ValueOutOfRange`.
+    """
     f = factor(quantity, unit)
-    with localcontext() as ctx:
-        ctx.prec = 60
-        ctx.traps[Inexact] = True
-        try:
-            return value * f
-        except Inexact:
-            raise InexactConversion(f"{value} {unit} cannot be converted exactly") from None
+    # Checked before the multiplication too, which can then not overflow.
+    if value and abs(value.adjusted()) > 1000:
+        raise _out_of_range(value, unit)
+    try:
+        result = _EXACT.multiply(value, f)
+    except Inexact:
+        raise InexactConversion(f"{value} {unit} cannot be converted exactly") from None
+    if result and result.adjusted() not in _FLOAT_EXPONENTS:
+        raise _out_of_range(value, unit)
+    return result
+
+
+def _out_of_range(value: Decimal, unit: str) -> ValueOutOfRange:
+    return ValueOutOfRange(f"{value} {unit} is outside the range of the output columns")

@@ -131,6 +131,16 @@ def test_a_numeric_code_is_reported_where_it_was_used(tmp_path: Path) -> None:
     ]
 
 
+def test_a_code_with_a_huge_exponent(tmp_path: Path) -> None:
+    code = "1E9999999999999999999"
+    text = f"t/s;E/V;I/mA\n0.5;{code};1.5\n"
+    r = _convert(tmp_path, text, _template(code))
+    assert r.status is Status.CONVERTED
+    assert r.missing_codes == {code: {"potential_V": 1}}
+    assert "is also a number" in r.warnings[-1]
+    assert _convert(tmp_path, text, _template()).status is Status.NEEDS_REVIEW
+
+
 # --------------------------------------------------------------------------- decimal mark
 
 

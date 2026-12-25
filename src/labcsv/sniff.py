@@ -21,10 +21,11 @@ from labcsv.numbers import (
     DECIMAL_MARKS,
     OTHER_MARK,
     DecimalMark,
+    NumberOutOfRange,
     NumberParseError,
+    all_numbers,
     is_number,
     parse_number,
-    surely_all_numbers,
 )
 
 DELIMITERS: tuple[str, ...] = (",", ";", "\t")
@@ -386,6 +387,8 @@ def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout
 def _unambiguous(cell: str) -> bool:
     try:
         parse_number(cell)
+    except NumberOutOfRange:
+        return True  # the mark is clear even if the value is not usable
     except NumberParseError:
         return False
     return True
@@ -404,7 +407,7 @@ def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
     cells: list[str] = []
     for col in range(width):
         column = [r[col] for r in rows if col < len(r) and r[col].strip()]
-        if surely_all_numbers(column):  # the usual case, much faster than one by one
+        if all_numbers(column):  # the usual case
             cells.extend(column)
             continue
         numbers: list[str] = []
@@ -441,13 +444,10 @@ def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]
     marked = [c for c in cells if "." in c or "," in c]
     if not marked:
         return None, []
-    if surely_all_numbers(cells):
-        # Then a mark fits exactly when no cell contains the other one.
-        text = "".join(marked)
-        fitting = [m for m in DECIMAL_MARKS if OTHER_MARK[m] not in text]
-    else:
-        fitting = [m for m in DECIMAL_MARKS if all(is_number(c, m) for c in cells)]
-    if not fitting:
+    # A mark fits when every cell is a number and none contains the other mark.
+    text = "".join(marked)
+    fitting = [m for m in DECIMAL_MARKS if OTHER_MARK[m] not in text]
+    if not fitting or not all_numbers(cells):
         return None, [f"{DECIMAL_AMBIGUITY}values do not parse with a single decimal mark"]
     mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark
     if not any(_unambiguous(c) for c in marked):

@@ -41,6 +41,13 @@ prepared for that release.
   pattern match instead of building its value, and splits unquoted lines
   directly. Every row is still examined, and the detected format, the
   ambiguities and the results are the same as before.
+- A value that a float64 column would turn into infinity or zero (for example
+  `1E400`) now makes the file `needs_review`; it used to be written as it was.
+
+### Fixed
+- A cell with an extreme exponent such as `1E9999999999999999999` is a problem
+  with its line and column (`needs_review`). It used to stop the whole file with
+  the state `error`, and `labcsv.convert` raised an exception.
 
 ## [0.1.2] - 2026-12-01
 

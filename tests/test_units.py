@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+import math
+from decimal import Decimal, InvalidOperation, localcontext
 
 import pytest
 
@@ -10,6 +11,7 @@ from labcsv.units import (
     MICRO,
     InexactConversion,
     UnknownUnit,
+    ValueOutOfRange,
     factor,
     is_known,
     normalize_unit,
@@ -87,6 +89,51 @@ def test_to_si(value: Decimal, quantity: str, unit: str, expected: Decimal) -> N
 def test_to_si_never_rounds() -> None:
     with pytest.raises(InexactConversion):
         to_si(D("9" * 59), "time", "h")
+
+
+@pytest.mark.parametrize(
+    ("value", "quantity", "unit"),
+    [
+        ("1E308", "potential", "V"),  # the largest float64 is 1.797...E308
+        ("1E-308", "potential", "V"),  # the smallest normal float64 is 2.225...E-308
+        ("-1E308", "potential", "V"),
+        ("1E305", "time", "h"),  # 3.6E308 s
+        ("1E-296", "current", "pA"),  # 1E-308 A
+        ("1E999999", "time", "h"),
+        ("1E-999999", "current", "pA"),
+        ("9" * 1100, "time", "s"),
+    ],
+)
+def test_to_si_out_of_range(value: str, quantity: str, unit: str) -> None:
+    with pytest.raises(ValueOutOfRange, match="outside the range"):
+        to_si(D(value), quantity, unit)
+
+
+@pytest.mark.parametrize(
+    ("value", "quantity", "unit", "expected"),
+    [
+        ("9.9E307", "potential", "V", "9.9E307"),
+        ("-1E-307", "potential", "V", "-1E-307"),
+        ("1E310", "potential", "mV", "1E307"),  # only the SI value matters
+        ("1E-310", "time", "h", "3.6E-307"),
+        ("0E-999999", "current", "pA", "0"),
+        ("0E999999", "time", "h", "0"),
+    ],
+)
+def test_to_si_at_the_edge_of_the_range(
+    value: str, quantity: str, unit: str, expected: str
+) -> None:
+    result = to_si(D(value), quantity, unit)
+    assert result == D(expected)
+    assert (float(result) == 0) is (D(expected) == 0)
+    assert math.isfinite(float(result))
+
+
+def test_to_si_ignores_the_context_of_the_caller() -> None:
+    with localcontext() as ctx:
+        ctx.prec, ctx.Emax, ctx.Emin = 3, 5, -5
+        ctx.traps[InvalidOperation] = False
+        assert to_si(D("1.23456E7"), "time", "ms") == D("12345.6")
 
 
 @pytest.mark.parametrize(
