@@ -10,11 +10,11 @@ breaking changes and must be noted in `CHANGELOG.md`.
 | `measurement_id` | str | Stable id for file + block |
 | `file_id` | str | First 12 hex characters of the source file's SHA-256 |
 | `source_line` | int | 1-based line number in the source file |
-| `block_id` | str | Gamry: `CURVE`, `CURVE2`, …; generic tables: `0` |
+| `block_id` | str | Gamry: `CURVE`, `CURVE2`, …; EC-Lab and generic tables: `0` |
 | `seq` | int | Point order inside the block. **Source order is never changed.** |
 | `time_s` | float | Elapsed time in seconds |
-| `potential_V` | float | Measured potential in volts (Gamry: `Vf`), against the recorded reference. Unit conversion never changes the reference. |
-| `current_A` | float | Measured current in amperes (Gamry: `Im`) |
+| `potential_V` | float | Measured potential in volts (Gamry: `Vf`, EC-Lab: `Ewe/V`), against the recorded reference. Unit conversion never changes the reference. |
+| `current_A` | float | Measured current in amperes (Gamry: `Im`, EC-Lab: `I/mA` or `<I>/mA`) |
 | `aux__<source name>` | str/float | Auxiliary channels, kept with their source name and source unit |
 
 Output CSV always uses `,` as delimiter, `.` as decimal mark, UTF-8 without BOM
@@ -38,8 +38,8 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
-| `unsupported` | No table, or no table selected by the template | no |
+| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, date and time in a time column, fewer rows than declared, no data rows, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
+| `unsupported` | No table (also an EC-Lab file whose column header is not where line 2 says), or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 
 A warning does not change the state. `labcsv convert` shows the number of
@@ -118,16 +118,24 @@ when complete.
 - With declared codes, `decimal_detected` and `ambiguities` describe the file
   with the matched cells left out. `labcsv inspect` uses no template and shows
   the file with every cell counted.
+- `flagged_points` counts the points the instrument marked: Gamry `Over` that is
+  not all dots (`needs_review`) and EC-Lab `error` that is not `0` (a warning, see
+  [supported-exports.md](supported-exports.md)).
 - `output` is `null` unless the file was `converted`.
 - `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
   OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
-  path; the line number stays. The same values are masked wherever else they
-  appear: conditions and conflicts (also a `--set` value whose name is one of
+  path; the line number stays. In EC-Lab files it also masks `User`, `File`,
+  `Directory`, `Host`, `Address`, `Device`, `Run on channel`,
+  `Loaded Setting File` and `Comments`, and a serial number such as `SN 0763`
+  taken from them. The same values are masked wherever else they
+  appear: other metadata, conditions and conflicts (also a `--set` value whose name is one of
   these keys), problems, warnings, error records and `summary.csv`. In
   messages a value is masked where it is quoted or a whole word; absolute
   paths are masked whole, spaces included. Line numbers and column names
   stay.
-  `source.path_relative` is always relative to the input folder.
+  `source.path_relative` is always relative to the input folder. Names of files
+  and folders below the input folder are not masked, and `aux__` columns are not
+  changed: rename a file whose own name identifies somebody.
 - A file that raised an unexpected exception gets a minimal record with
   `status: "error"` and the exception text.
 
@@ -166,6 +174,14 @@ unbalanced quotes or another CSV error, named). A metadata line whose key
 already appeared with a different value is also an `issue`; the first value
 is kept. Lines are never dropped.
 
+EC-Lab files (`.mpt`) do not use this detection except for encoding, line
+endings and the decimal mark. The delimiter is the tab and the position of the
+column header is given on line 2. Signature, count line and column header are
+`header`; the other lines above the table are `meta` or `blank`; a loop range that
+does not follow the one before it, a parameter repeated with another value and a
+row of the wrong width are `issue`. If the column header is not found, no line is
+`data`, and the lines that were not read are `issue`.
+
 ## Number parsing
 
 - Negative sign: `-` (U+002D) and `−` (U+2212).
@@ -180,5 +196,8 @@ is kept. Lines are never dropped.
   below about `2.2E-308` and ends in zero. The limits are round numbers just
   inside that range, so a few values that float64 could still hold are refused
   too. Neither limit depends on the platform.
+- A date and time (`11/20/2024 11:38:41.707`) in a time column is not converted.
+  All such cells of a column are reported as one problem with their number and the
+  first line.
 - A value whose meaning depends on the decimal mark (`1,234`) needs a
   profile, template or user decision; otherwise the file is `needs_review`.

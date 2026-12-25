@@ -31,8 +31,27 @@ prepared for that release.
   take part in decimal mark detection. Zero is not accepted as a code, and each
   use of a code that could be a reading gives a warning. Templates without the key
   work as before; version 0.1.2 and older reject templates that have it.
+- BioLogic EC-Lab text exports (`.mpt`) for chronoamperometry and cyclic
+  voltammetry (CV, CVA), status beta. The column header is taken from line 2 and
+  checked, the loop block gives the declared number of rows, and parameters keep
+  their line numbers. A date and time in `time/s` is never converted. A column
+  `error` that is not 0 gives a warning with the lines and is counted in
+  `flagged_points`.
+- `make-template` maps `time/s`, `Ewe/V` and the current column of EC-Lab files,
+  asks if there are two current columns, and pins the technique. Templates
+  `biologic-mpt-ca.v1` and `biologic-mpt-cv.v1`; a template records the exact
+  columns, so most exports need their own.
+- Public `.mpt` files as test data (MIT, CC BY 4.0, CC0; see NOTICE) and a
+  cross-check of every row and column against ixdat in the extra `crosscheck`.
 
 ### Changed
+- `--redact` masks user, file, folder, host, address, device, channel, setting
+  file and comments of EC-Lab files. For every format, a masked value is now also
+  masked where it occurs inside other metadata, and so are absolute paths.
+- A file whose selected tables have no data rows is `needs_review`; it used to be
+  converted to an empty table. `inspect` reports it too.
+- Date and time text in a time column is one problem for the column instead of
+  one per row.
 - Package metadata: classifiers, project links (documentation, changelog,
   issues, DOI) and an explicit sdist file list.
 - README: install from PyPI; links work on the PyPI page.
