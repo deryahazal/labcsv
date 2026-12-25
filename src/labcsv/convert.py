@@ -44,7 +44,7 @@ from labcsv.numbers import (
     parse_number,
 )
 from labcsv.readers.base import Block, MetaValue, ParsedFile
-from labcsv.sniff import shows_mark
+from labcsv.sniff import is_missing_token, mostly_numbers, shows_mark
 from labcsv.template import (
     PROFILES,
     Drift,
@@ -416,8 +416,8 @@ def convert_parsed(
         for code in template.missing_values
     }
     warnings += _numeric_code_warnings(missing_codes, reports)
-    if mark is not None and pf.decimal != mark:
-        problems += _codes_against_mark(selected, reports, mark, missing_codes)
+    if mark is not None:
+        problems += _against_mark(pf, selected, reports, mark, declared)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)
@@ -454,48 +454,82 @@ def _numeric_code_warnings(
     ]
 
 
-def _codes_against_mark(
-    blocks: tuple[Block, ...],
+def _against_mark(
+    pf: ParsedFile,
+    selected: tuple[Block, ...],
     reports: tuple[FieldReport, ...],
     mark: DecimalMark,
-    missing_codes: Mapping[str, Mapping[str, int]],
+    declared: frozenset[str],
 ) -> list[Problem]:
-    """A problem if a code is the only sign that the values are read wrongly.
+    """A problem if the converted values may be read with the wrong decimal mark.
 
-    ``1.234`` read with the mark ``.`` could be 1234. If no other value shows
-    the mark and a code in the same file is written with the other one
-    (``-999,0``), the code must not be set aside in silence.
+    ``1.234`` read with the mark ``.`` could be 1234. When no converted value
+    shows the mark clearly, a cell of the file that is written with the other
+    mark must not be passed over in silence: a missing-value code (``-999,0``)
+    or a number in a column that is not converted (``0,5``).
     """
-    other = OTHER_MARK[mark]
-    against = [
-        code
-        for code, found in missing_codes.items()
-        if found
-        and ("." in code or "," in code)
-        and may_be_reading(code, other)
-        and not is_number(code, mark)
-    ]
-    if not against:
-        return []
-    first: Problem | None = None
-    for block in blocks:
-        for report in reports:
-            i = block.column_index(report.source)
-            for row in block.rows:
-                text = row.cells[i].strip()
-                if mark not in text or text in missing_codes:
-                    continue
+    mapped = [(b, b.column_index(r.source), r.source) for b in selected for r in reports]
+    example: str | None = None  # a converted value that could be read in two ways
+    found: tuple[str, int, str] | None = None  # text, line and column against the mark
+    for block, i, name in mapped:
+        for row in block.rows:
+            text = row.cells[i].strip()
+            if text in declared:
+                if found is None and _speaks_against(text, mark):
+                    found = (text, row.line, name)
+            elif mark in text and is_number(text, mark):
                 if shows_mark(text):
                     return []
-                if first is None:
-                    first = Problem(
-                        f"{text!r} is read with the decimal mark {mark!r}, but no value shows "
-                        f"that mark clearly and the missing-value code {against[0]!r} in this "
-                        "file speaks against it",
-                        line=row.line,
-                        column=report.source,
-                    )
-    return [] if first is None else [first]
+                example = example or text
+    if example is None:  # no separator in any converted value: nothing to misread
+        return []
+    if found is None or pf.decimal == mark:
+        found = _other_mark_elsewhere(pf, {(id(b), i) for b, i, _ in mapped}, mark)
+    if found is None:
+        return []
+    text, line, column = found
+    reason = (
+        f"{text!r} points to the decimal mark {OTHER_MARK[mark]!r}, but the converted values are "
+        f"read with {mark!r} and none of them shows that mark clearly (e.g. {example!r})"
+    )
+    return [Problem(reason, line=line, column=column)]
+
+
+def _speaks_against(text: str, mark: DecimalMark) -> bool:
+    """The text can be a number under the other mark but is none under ``mark``."""
+    return (
+        ("." in text or "," in text)
+        and may_be_reading(text, OTHER_MARK[mark])
+        and not is_number(text, mark)
+    )
+
+
+def _other_mark_elsewhere(
+    pf: ParsedFile, mapped: set[tuple[int, int]], mark: DecimalMark
+) -> tuple[str, int, str] | None:
+    """The first cell that clearly uses the other mark in a column not converted.
+
+    Only numeric columns count, in every table of the file. ``0,5`` is clear
+    against ``.``; ``1,234`` is not, because its comma may separate thousands.
+    """
+    for block in pf.blocks:
+        for i, name in enumerate(block.columns):
+            if (id(block), i) in mapped:
+                continue
+            column = [(t, r.line) for r in block.rows if (t := r.cells[i].strip())]
+            numbers = [(t, line) for t, line in column if may_be_reading(t)]
+            clear = (
+                (t, line, name)
+                for t, line in numbers
+                if _speaks_against(t, mark) and (shows_mark(t) or not may_be_reading(t, mark))
+            )
+            first = next(clear, None)
+            if first is None:
+                continue
+            missing = sum(is_missing_token(t) for t, _ in column)
+            if mostly_numbers(len(numbers), missing, len(column)):
+                return first
+    return None
 
 
 # Columns in which an instrument marks the condition of each point, by reader.

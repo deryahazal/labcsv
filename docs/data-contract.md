@@ -148,6 +148,24 @@ the template, else the file; its origin is recorded. If none of them decides
 it, the file's ambiguity and every mapped cell containing `.` or `,` are
 problems: cells are never read each with its own mark.
 
+A decided mark can still be wrong for a file: `1.234` read with `.` could be
+1234. The file is `needs_review` when both of these hold, and the problem names
+the line and column of the contrary cell:
+
+- no converted value shows the mark clearly. Those with a separator could all
+  have it for thousands (`1.234`, `2.500`). One value such as `0.5` or `1.234E0`
+  is enough to settle it, and values without any separator are not at risk;
+- another cell points to the other mark. In a column that is not converted, or
+  in a table the template does not select, this is a number that cannot be read
+  with the mark in use (`0,5`, `1.234,5` or `1.234.567` against `.`), and the
+  column must be numeric: at least half of its filled cells are numbers or
+  missing-value tokens. `1,234` does not count there, since its comma may
+  separate thousands. In a converted column it is a declared missing-value code
+  written with the other mark (`-999,0`, also `9,999`).
+
+A column of pairs such as `1,2` cannot be told from numbers and counts as one.
+Text columns, dates and the metadata above the table are not examined.
+
 ## Format detection (generic reader)
 
 | Setting | Rule | When undecided |

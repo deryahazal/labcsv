@@ -43,6 +43,10 @@ prepared for that release.
   ambiguities and the results are the same as before.
 - A value at or beyond the limits of a float64 column (for example `1E400`, which
   would become infinity) now makes the file `needs_review`; it used to be written as it was.
+- A file is `needs_review` when its converted values could be wrong by a factor
+  of 1000: every value with a separator is like `1.234`, and a numeric column
+  that is not converted clearly uses the other decimal mark (`0,5`). It used to
+  be converted with the mark of the template or `--decimal`.
 - `labcsv convert` shows how many warnings a converted file has, and a last line
   says where to read them. Exit codes and `summary.csv` are unchanged.
 

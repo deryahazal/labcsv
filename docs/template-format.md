@@ -110,10 +110,11 @@ Write `--missing=CODE` with the equals sign when the code starts with `-`.
   file is decided: `-999,0` neither contradicts a file that writes `0.5` nor
   decides the mark of a file whose own values leave it open. The same text in
   an unmapped column is an ordinary cell and still counts. One case is a problem
-  (`needs_review`): the template or `--decimal` sets the mark, every converted
-  value with that mark could also have it as a thousands separator (`1.234`),
-  and a matched code is written with the other mark (`-999,0`). The code is then
-  the only sign that the values may be wrong by a factor of 1000.
+  (`needs_review`): every converted value with a separator could also have it for
+  thousands (`1.234`), and a matched code is written with the other mark
+  (`-999,0`). The code may then be the only sign that the values are wrong by a
+  factor of 1000. The same rule holds for numbers in columns that are not
+  converted; see [data-contract.md](data-contract.md).
 - **Codes that are numbers.** They are allowed, because `-999` is one, but the
   template applies them to every mapped column and cannot tell a code from a
   reading with the same text (-999 mV is a possible potential). Declare a
@@ -127,7 +128,10 @@ Write `--missing=CODE` with the equals sign when the code starts with `-`.
   with surrounding whitespace (it could never match), a code listed twice, and
   anything that is not a string.
 
-The codes are not used to find the table. A data row needs at least one number,
+The codes are not used to find the table: a cell with a code counts there like
+any other cell. Its text also takes part in finding the delimiter. In a short
+file with few numeric rows, the comma of `-999,0` can make `,` look like the
+delimiter; the template then does not fit (`needs_review`). A data row needs at least one number,
 and at least half of its filled cells must be numbers or tokens the reader knows
 (`NaN`, `n/a`, `-`, `inf` and similar, see [data-contract.md](data-contract.md)).
 If the first data row of a generic file is not such a row, for example
