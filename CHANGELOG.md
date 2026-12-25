@@ -48,9 +48,9 @@ prepared for that release.
 - A cell with an extreme exponent such as `1E9999999999999999999` is a problem
   with its line and column (`needs_review`). It used to stop the whole file with
   the state `error`, and `labcsv.convert` raised an exception.
-- Gamry files: a declared row count or note count too long to read (more than
-  640 digits) is a warning and is not used, like a count that is not a number.
-  It used to give the state `error`.
+- Gamry files: a count too long to read (more than 640 digits) no longer gives
+  the state `error`. A declared row count of that length is a problem
+  (`needs_review`), a note count a warning.
 
 ## [0.1.2] - 2026-12-01
 

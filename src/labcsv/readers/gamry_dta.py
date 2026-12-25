@@ -74,11 +74,9 @@ def _count(text: str) -> int | None:
     return int(digits)
 
 
-def _unusable(name: str, text: str) -> str:
-    """Why ``_count(text)`` gave no number, for a warning."""
-    if _COUNT.fullmatch(text):
-        return f"{name} with {len(text)} digits is too long to read"
-    return f"{name} {text!r} is not a number"
+def _too_long(text: str) -> bool:
+    """A count of digits only that ``_count`` does not read."""
+    return _COUNT.fullmatch(text) is not None and _count(text) is None
 
 
 def _table_start(fields: list[str]) -> tuple[str, int | None, str] | None:
@@ -188,10 +186,11 @@ class GamryDtaReader:
             start = _table_start(fields)
             if start is not None:
                 name, declared, declared_text = start
-                if declared_text and declared is None:
+                too_long = _too_long(declared_text)
+                if declared_text and declared is None and not too_long:
                     warnings.append(
-                        f"line {number}: {_unusable(f'table {name} row count', declared_text)}; "
-                        "the row count is not checked"
+                        f"line {number}: table {name} row count {declared_text!r} "
+                        "is not a number; the row count is not checked"
                     )
                 table = _Table(name=name, declared_rows=declared)
                 table.line_indexes.append(len(source))
@@ -199,6 +198,13 @@ class GamryDtaReader:
                 if first != number:
                     # Two tables with one name would share one measurement id.
                     reason = f"table name {name!r} repeats (first at line {first})"
+                    add(number, raw, LineKind.ISSUE, name, reason)
+                elif too_long:
+                    # Whatever the number is, no file has that many rows.
+                    reason = (
+                        f"table {name} declares a row count of {len(declared_text)} digits, "
+                        "more rows than any file has"
+                    )
                     add(number, raw, LineKind.ISSUE, name, reason)
                 else:
                     add(number, raw, LineKind.HEADER, name)
@@ -215,8 +221,12 @@ class GamryDtaReader:
                     value = ""
                 if len(fields) >= 3 and fields[1].strip() == "NOTES":
                     count = _count(value)
-                    if count is None:
-                        warnings.append(f"line {number}: {_unusable('NOTES count', value)}")
+                    if _too_long(value):
+                        warnings.append(
+                            f"line {number}: NOTES count of {len(value)} digits is not used"
+                        )
+                    elif count is None:
+                        warnings.append(f"line {number}: NOTES count {value!r} is not a number")
                     else:
                         notes_left = count
                 if key and key != SIGNATURE_LINE:
