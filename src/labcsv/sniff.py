@@ -384,7 +384,8 @@ def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout
 # --------------------------------------------------------------------------- decimal mark
 
 
-def _unambiguous(cell: str) -> bool:
+def shows_mark(cell: str) -> bool:
+    """The cell is a number that can be read in one way only, so its mark is clear."""
     try:
         parse_number(cell)
     except NumberOutOfRange:
@@ -450,7 +451,7 @@ def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]
     if not fitting or not all_numbers(cells):
         return None, [f"{DECIMAL_AMBIGUITY}values do not parse with a single decimal mark"]
     mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark
-    if not any(_unambiguous(c) for c in marked):
+    if not any(shows_mark(c) for c in marked):
         example = marked[0].strip()
         return None, [
             f"{DECIMAL_AMBIGUITY}every value with a separator (e.g. {example!r}) could also "

@@ -73,8 +73,9 @@ _EXACT = Context(
     clamp=0,
     traps=[Inexact, InvalidOperation],
 )
-# Output columns are float64 for every reader of the table. Values from 1E-307
-# up to, but not including, 1E+308 fit without becoming infinite or zero.
+# Output columns are read as float64, whose normal range is about 2.2E-308 to
+# 1.8E+308. Values from 1E-307 up to, but not including, 1E+308 are inside it;
+# the round limits leave a small margin.
 _FLOAT_EXPONENTS = range(-307, 308)
 
 
@@ -149,7 +150,7 @@ def factor(quantity: str, unit: str) -> Decimal:
 def to_si(value: Decimal, quantity: str, unit: str) -> Decimal:
     """Convert exactly to the SI base unit; raise instead of rounding.
 
-    A result that a float64 column would turn into infinity or zero raises
+    A result at or beyond the limits of a float64 column raises
     :class:`ValueOutOfRange`.
     """
     f = factor(quantity, unit)

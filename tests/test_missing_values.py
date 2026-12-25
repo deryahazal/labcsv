@@ -125,10 +125,29 @@ def test_unmapped_columns_keep_the_code_as_text(tmp_path: Path) -> None:
 
 def test_a_numeric_code_is_reported_where_it_was_used(tmp_path: Path) -> None:
     r = _convert(tmp_path, SAMPLE, _template("NaN", "-999"))
+    start = "missing-value code '-999' could also be a reading; taken as missing in "
     assert [w for w in r.warnings if "missing-value code" in w] == [
-        "missing-value code '-999' is also a number; read as missing in 1 cell(s) of column 'E/V'",
-        "missing-value code '-999' is also a number; read as missing in 2 cell(s) of column 'I/mA'",
+        start + "1 cell(s) of column 'E/V'",
+        start + "2 cell(s) of column 'I/mA'",
     ]
+
+
+@pytest.mark.parametrize("code", ["1,234.5", "9.999.999", "9,999.99", "-9 999", "9'999"])
+def test_a_code_with_thousands_separators_is_reported(tmp_path: Path, code: str) -> None:
+    text = f"t/s;E/V;I/mA\n1;{code};0.5\n2;0.25;1.5\n"
+    r = _convert(tmp_path, text, _template(code))
+    assert r.status is Status.CONVERTED
+    assert [w for w in r.warnings if "could also be a reading" in w] == [
+        f"missing-value code {code!r} could also be a reading; taken as missing in "
+        "1 cell(s) of column 'E/V'"
+    ]
+
+
+@pytest.mark.parametrize("code", ["NaN", "-", "n/a", "OVLD", "00:00", "1.2.3", "2026-12-25"])
+def test_a_text_code_gives_no_warning(tmp_path: Path, code: str) -> None:
+    text = f"t/s;E/V;I/mA\n1;0.25;0.5\n2;{code};1.5\n"
+    r = _convert(tmp_path, text, _template(code))
+    assert (r.status, r.warnings) == (Status.CONVERTED, ())
 
 
 def test_a_code_with_a_huge_exponent(tmp_path: Path) -> None:
@@ -137,7 +156,7 @@ def test_a_code_with_a_huge_exponent(tmp_path: Path) -> None:
     r = _convert(tmp_path, text, _template(code))
     assert r.status is Status.CONVERTED
     assert r.missing_codes == {code: {"potential_V": 1}}
-    assert "is also a number" in r.warnings[-1]
+    assert "could also be a reading" in r.warnings[-1]
     assert _convert(tmp_path, text, _template()).status is Status.NEEDS_REVIEW
 
 
@@ -162,6 +181,56 @@ def test_a_code_alone_never_decides_the_mark(tmp_path: Path) -> None:
     assert r.status is Status.NEEDS_REVIEW
     assert (r.decimal, len(r.ambiguities)) == (None, 1)
     assert "thousands separator" in r.problems[0].reason
+
+
+THOUSANDS_LIKE = "t/s;E/V;I/mA\n1;1.234;-999,0\n2;2.500;3\n"
+
+
+@pytest.mark.parametrize(("in_template", "option"), [(".", None), (None, ".")])
+def test_a_code_with_the_other_mark_is_not_hidden_when_the_values_are_ambiguous(
+    tmp_path: Path, in_template: str | None, option: str | None
+) -> None:
+    # The comma of the code is the only sign that 1.234 may mean 1234.
+    t = _template("-999.0", "-999,0", decimal=in_template)
+    r = _convert(tmp_path, THOUSANDS_LIKE, t, decimal=option)
+    assert r.status is Status.NEEDS_REVIEW
+    assert [(p.line, p.column) for p in r.problems] == [(2, "E/V")]
+    assert "'-999,0' in this file speaks against it" in r.problems[0].reason
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("-999.0", Status.CONVERTED),  # agrees with the dot
+        ("-999", Status.CONVERTED),  # no mark
+        ("NaN", Status.CONVERTED),
+        ("9 999", Status.CONVERTED),  # no mark
+        ("9,999.5", Status.CONVERTED),  # thousands separators, and a dot as mark
+        ("9.999,5", Status.NEEDS_REVIEW),
+        ("9.999.999", Status.NEEDS_REVIEW),  # here the dot separates thousands
+        ("9,999", Status.NEEDS_REVIEW),  # may be 9.999 with a decimal comma
+    ],
+)
+def test_what_a_code_says_about_ambiguous_values(tmp_path: Path, code: str, status: Status) -> None:
+    text = THOUSANDS_LIKE.replace("-999,0", code)
+    assert _convert(tmp_path, text, _template(code, decimal=".")).status is status
+
+
+def test_one_clear_value_is_enough_against_the_mark_of_a_code(tmp_path: Path) -> None:
+    text = THOUSANDS_LIKE + "3;0.5;4\n"
+    r = _convert(tmp_path, text, _template("-999,0", decimal="."))
+    assert r.status is Status.CONVERTED
+    # The same with the code in an unmapped column, which leaves the file undecided.
+    text = "t/s;E/V;I/mA;T/C\n1;1.234;-999,0;-999,0\n2;0.5;3;4\n"
+    r = _convert(tmp_path, text, _template("-999,0", decimal=".", header=[*HEADER, "T/C"]))
+    assert (r.status, r.decimal_detected) == (Status.CONVERTED, None)
+    # Without the clear value 0.5 it needs review.
+    r = _convert(
+        tmp_path,
+        text.replace("0.5", "2.500"),
+        _template("-999,0", decimal=".", header=[*HEADER, "T/C"]),
+    )
+    assert r.status is Status.NEEDS_REVIEW
 
 
 def test_a_code_is_no_decimal_drift(tmp_path: Path) -> None:
@@ -197,7 +266,12 @@ def test_a_declared_code_acts_like_an_empty_cell(
     emptied = [tuple("" if c.strip() in codes else c for c in r) for r in rows]
     a = _convert(tmp_path, text(list(rows)), _template(*codes, decimal=decimal))
     b = _convert(tmp_path, text(emptied), _template(decimal=decimal))
-    assert (a.status, a.points, a.problems, a.drift) == (b.status, b.points, b.problems, b.drift)
+    assert (a.points, a.drift) == (b.points, b.drift)
+    # The one difference: a code may speak against the mark of ambiguous values.
+    extra = [p for p in a.problems if p not in b.problems]
+    assert [p for p in a.problems if p not in extra] == list(b.problems)
+    assert len(extra) <= 1 and all("speaks against it" in p.reason for p in extra)
+    assert a.status is (Status.NEEDS_REVIEW if extra else b.status)
     assert (a.decimal, a.ambiguities) == (b.decimal, b.ambiguities)
     if not a.drift:
         coded = sum(n for found in a.missing_codes.values() for n in found.values())
@@ -226,6 +300,13 @@ def test_a_row_of_unknown_text_codes_below_the_header_is_never_dropped(tmp_path:
     r = _convert(tmp_path, text, _template("OVLD", "LOW"))
     assert r.status is Status.CONVERTED
     assert r.missing_codes == {"OVLD": {"potential_V": 1}, "LOW": {"current_A": 1}}
+
+
+@pytest.mark.parametrize("row", ["NaN;NaN;NaN", "NaN;-;n/a"])
+def test_a_first_row_without_any_number_is_not_converted(tmp_path: Path, row: str) -> None:
+    text = f"t/s;E/V;I/mA\n{row}\n1;1.5;0.5\n"
+    r = _convert(tmp_path, text, _template("NaN", "-", "n/a"))
+    assert r.status in (Status.NEEDS_REVIEW, Status.UNSUPPORTED)
 
 
 GAMRY = (
@@ -290,6 +371,16 @@ def test_valid_codes(code: str) -> None:
     assert _template(code).missing_values == (code,)
 
 
+def test_one_string_is_not_a_list_of_codes(tmp_path: Path) -> None:
+    path = tmp_path / "f.csv"
+    path.write_bytes(SAMPLE.encode())
+    mapping = {target: f["source"] for target, f in FIELDS.items()}
+    with pytest.raises(TemplateError, match="must be a list of strings"):
+        template_from_file(
+            read_file(path), template_id="t", version=1, mapping=mapping, missing_values="-9"
+        )
+
+
 def test_the_key_is_written_only_when_used(tmp_path: Path) -> None:
     assert "missing_values" not in template_to_dict(_template())
     empty = template_to_dict(_template()) | {"missing_values": []}
@@ -346,7 +437,7 @@ def test_python_interface(tmp_path: Path) -> None:
     result = labcsv.convert(source, _template("NaN", "-999"))
     assert result.ok
     assert [r["potential_V"] for r in result.rows()] == [D("0.1"), None, None, None]
-    assert "'-999' is also a number" in result.report()
+    assert "'-999' could also be a reading" in result.report()
 
 
 # --------------------------------------------------------------------------- make-template

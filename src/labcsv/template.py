@@ -436,21 +436,27 @@ def leave_out_codes(
     decide nor contradict the mark. Codes count only in ``columns`` of the
     selected tables. A file without any of them is returned as it is.
     """
-    selected = {id(b) for b in select_blocks(pf, tables)}
     known = frozenset(codes)
-    found = False
+    mapped = {  # by identity: two tables may have the same name
+        id(b): [i for i, name in enumerate(b.columns) if name in columns]
+        for b in select_blocks(pf, tables)
+    }
+
+    def is_code(cells: Sequence[str], i: int) -> bool:
+        return i < len(cells) and cells[i].strip() in known
+
+    if not any(
+        is_code(r.cells, i) for b in pf.blocks for i in mapped.get(id(b), ()) for r in b.rows
+    ):
+        return pf
     numbers: list[str] = []
     for block in pf.blocks:
         rows = [list(r.cells) for r in block.rows]
-        if id(block) in selected:
-            for i in (i for i, name in enumerate(block.columns) if name in columns):
-                for row in rows:
-                    if i < len(row) and row[i].strip() in known:
-                        row[i] = ""
-                        found = True
+        for i in mapped.get(id(block), ()):
+            for row in rows:
+                if is_code(row, i):
+                    row[i] = ""
         numbers += numeric_cells(rows)
-    if not found:
-        return pf
     decimal, undecided = decide_decimal(numbers)
     others = [a for a in pf.ambiguities if not a.startswith(DECIMAL_AMBIGUITY)]
     return replace(pf, decimal=decimal, ambiguities=(*others, *undecided))
@@ -653,6 +659,9 @@ def template_from_file(
         "fields": fields,
         "conditions": conditions,
         "per_file_required": [],
-        "missing_values": list(missing_values),
+        # A single string would otherwise become one code per character.
+        "missing_values": missing_values
+        if isinstance(missing_values, str)
+        else list(missing_values),
     }
     return template_from_dict(data, f"{template_id}.v{version}.json")

@@ -29,7 +29,7 @@ prepared for that release.
   provenance record counts it under the new key `missing_codes`, by code and
   field; `missing_cells` still counts only empty source cells. Codes do not
   take part in decimal mark detection. Zero is not accepted as a code, and each
-  use of a code that is a number gives a warning. Templates without the key
+  use of a code that could be a reading gives a warning. Templates without the key
   work as before; version 0.1.2 and older reject templates that have it.
 
 ### Changed
@@ -41,8 +41,8 @@ prepared for that release.
   pattern match instead of building its value, and splits unquoted lines
   directly. Every row is still examined, and the detected format, the
   ambiguities and the results are the same as before.
-- A value that a float64 column would turn into infinity or zero (for example
-  `1E400`) now makes the file `needs_review`; it used to be written as it was.
+- A value at or beyond the limits of a float64 column (for example `1E400`, which
+  would become infinity) now makes the file `needs_review`; it used to be written as it was.
 
 ### Fixed
 - A cell with an extreme exponent such as `1E9999999999999999999` is a problem

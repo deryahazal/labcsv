@@ -109,12 +109,17 @@ Write `--missing=CODE` with the equals sign when the code starts with `-`.
 - **Decimal mark.** Matched cells are left out when the decimal mark of the
   file is decided: `-999,0` neither contradicts a file that writes `0.5` nor
   decides the mark of a file whose own values leave it open. The same text in
-  an unmapped column is an ordinary cell and still counts.
+  an unmapped column is an ordinary cell and still counts. One case is a problem
+  (`needs_review`): the template or `--decimal` sets the mark, every converted
+  value with that mark could also have it as a thousands separator (`1.234`),
+  and a matched code is written with the other mark (`-999,0`). The code is then
+  the only sign that the values may be wrong by a factor of 1000.
 - **Codes that are numbers.** They are allowed, because `-999` is one, but the
   template applies them to every mapped column and cannot tell a code from a
   reading with the same text (-999 mV is a possible potential). Declare a
   number only if the instrument cannot report it as a reading. Each use is a
-  warning that names the column and the number of cells.
+  warning that names the column and the number of cells. This includes numbers
+  with thousands separators, such as `9,999.99`.
 - **Zero is rejected** in any spelling (`0`, `0.0`, `-0,00`, `0E+0`). It is an
   ordinary reading, such as the first time point or no current, so as a code it
   would remove real values from nearly every file.
@@ -122,10 +127,11 @@ Write `--missing=CODE` with the equals sign when the code starts with `-`.
   with surrounding whitespace (it could never match), a code listed twice, and
   anything that is not a string.
 
-The codes are not used to find the table. A text code other than the tokens the
-reader knows (`NaN`, `n/a`, `-`, `inf` and similar, see
-[data-contract.md](data-contract.md)) can make the first data row look like a
-header when it fills more than half of its cells. The file is then not
+The codes are not used to find the table. A data row needs at least one number,
+and at least half of its filled cells must be numbers or tokens the reader knows
+(`NaN`, `n/a`, `-`, `inf` and similar, see [data-contract.md](data-contract.md)).
+If the first data row of a generic file is not such a row, for example
+`NaN;NaN;NaN` or `0.5;OVLD;OVLD`, it looks like a header. The file is then not
 converted: the template does not fit, or no table is found.
 
 ## Drift: when a template does not apply

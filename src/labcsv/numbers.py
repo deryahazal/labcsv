@@ -43,6 +43,12 @@ _PLAIN = re.compile(r"[0-9]*\.?[0-9]*")
 # The spelling of a number under at least one decimal mark: a digit, at most one
 # separator, an optional exponent.
 _NUMBER = re.compile(r"[+\-\u2212]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+\-\u2212]?[0-9]+)?")
+# A number with thousands separators: "1,234.5", "9.999.999", "1 234,5". These
+# are never read; the pattern only tells that a text may be meant as a number.
+_GROUPED = re.compile(
+    r"[+\-\u2212]?[0-9]{1,3}(?P<group>[.,' \u00a0\u2019\u202f])[0-9]{3}(?:(?P=group)[0-9]{3})*"
+    r"(?:(?!(?P=group))(?P<mark>[.,])[0-9]*)?(?:[eE][+\-\u2212]?[0-9]+)?"
+)
 # Decimal refuses exponents beyond a limit that depends on the platform (about
 # 4E+8 or 1E+18). This one is the same everywhere and far below both.
 _MAX_EXPONENT_DIGITS = 6
@@ -149,6 +155,20 @@ def is_number(text: str, decimal: DecimalMark | None = None) -> bool:
     if _NUMBER.fullmatch(text.strip()) is None:
         return False
     return decimal is None or OTHER_MARK[decimal] not in text
+
+
+def may_be_reading(text: str, decimal: DecimalMark | None = None) -> bool:
+    """Like :func:`is_number`, but also true for a number with thousands separators.
+
+    Such a cell is never read as a value. This is for texts that are set aside,
+    to tell whether they could have been a reading.
+    """
+    if is_number(text, decimal):
+        return True
+    m = _GROUPED.fullmatch(text.strip())
+    if m is None:
+        return False
+    return decimal is None or (m["group"] != decimal and m["mark"] in (None, decimal))
 
 
 def all_numbers(cells: Iterable[str]) -> bool:

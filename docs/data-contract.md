@@ -171,8 +171,10 @@ is kept. Lines are never dropped.
   also after a zero (`0E9999999`). For format detection such a cell still counts
   as a number, so its row stays a data row and the problem names the cell.
 - The SI value must be zero or have a size of at least `1E-307` and below
-  `1E+308`. Outside this range a float64 column would hold infinity, zero or a
-  value with fewer digits. The file is `needs_review`. Neither limit depends on
-  the platform.
+  `1E+308`; otherwise the file is `needs_review`. The columns are read as
+  float64, which turns values above about `1.8E+308` into infinity, loses digits
+  below about `2.2E-308` and ends in zero. The limits are round numbers just
+  inside that range, so a few values that float64 could still hold are refused
+  too. Neither limit depends on the platform.
 - A value whose meaning depends on the decimal mark (`1,234`) needs a
   profile, template or user decision; otherwise the file is `needs_review`.

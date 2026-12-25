@@ -35,8 +35,16 @@ from pathlib import Path
 from typing import Any
 
 from labcsv.lines import LineKind
-from labcsv.numbers import DecimalMark, NumberParseError, is_number, parse_number
+from labcsv.numbers import (
+    OTHER_MARK,
+    DecimalMark,
+    NumberParseError,
+    is_number,
+    may_be_reading,
+    parse_number,
+)
 from labcsv.readers.base import Block, MetaValue, ParsedFile
+from labcsv.sniff import shows_mark
 from labcsv.template import (
     PROFILES,
     Drift,
@@ -408,6 +416,8 @@ def convert_parsed(
         for code in template.missing_values
     }
     warnings += _numeric_code_warnings(missing_codes, reports)
+    if mark is not None and pf.decimal != mark:
+        problems += _codes_against_mark(selected, reports, mark, missing_codes)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)
@@ -436,12 +446,56 @@ def _numeric_code_warnings(
     """A code such as ``-999`` could also be a reading: say where it was used."""
     source = {r.target: r.source for r in reports}
     return [
-        f"missing-value code {code!r} is also a number; read as missing in "
+        f"missing-value code {code!r} could also be a reading; taken as missing in "
         f"{n} cell(s) of column {source[target]!r}"
         for code, found in missing_codes.items()
-        if is_number(code)
+        if may_be_reading(code)
         for target, n in found.items()
     ]
+
+
+def _codes_against_mark(
+    blocks: tuple[Block, ...],
+    reports: tuple[FieldReport, ...],
+    mark: DecimalMark,
+    missing_codes: Mapping[str, Mapping[str, int]],
+) -> list[Problem]:
+    """A problem if a code is the only sign that the values are read wrongly.
+
+    ``1.234`` read with the mark ``.`` could be 1234. If no other value shows
+    the mark and a code in the same file is written with the other one
+    (``-999,0``), the code must not be set aside in silence.
+    """
+    other = OTHER_MARK[mark]
+    against = [
+        code
+        for code, found in missing_codes.items()
+        if found
+        and ("." in code or "," in code)
+        and may_be_reading(code, other)
+        and not is_number(code, mark)
+    ]
+    if not against:
+        return []
+    first: Problem | None = None
+    for block in blocks:
+        for report in reports:
+            i = block.column_index(report.source)
+            for row in block.rows:
+                text = row.cells[i].strip()
+                if mark not in text or text in missing_codes:
+                    continue
+                if shows_mark(text):
+                    return []
+                if first is None:
+                    first = Problem(
+                        f"{text!r} is read with the decimal mark {mark!r}, but no value shows "
+                        f"that mark clearly and the missing-value code {against[0]!r} in this "
+                        "file speaks against it",
+                        line=row.line,
+                        column=report.source,
+                    )
+    return [] if first is None else [first]
 
 
 # Columns in which an instrument marks the condition of each point, by reader.
