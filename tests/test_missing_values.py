@@ -440,6 +440,66 @@ def test_python_interface(tmp_path: Path) -> None:
     assert "'-999' could also be a reading" in result.report()
 
 
+def test_convert_shows_the_number_of_warnings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, tpl = tmp_path / "in", str(save_template(_template("NaN", "-999"), tmp_path))
+    source.mkdir()
+    (source / "a.csv").write_bytes(b"t/s;E/V;I/mA\n0.5;0.1;NaN\n")
+    argv = ["convert", str(source), "--template", tpl, "--out"]
+    assert main([*argv, str(tmp_path / "o1")]) == 0
+    out = capsys.readouterr().out
+    assert "-> a.csv (1 points)\n" in out
+    assert " warning" not in out and "warnings:" not in out
+
+    (source / "b.csv").write_bytes(b"t/s;E/V;I/mA\n0.5;-999;1.5\n")  # -999 in one column
+    (source / "c.csv").write_bytes(b"t/s;E/V;I/mA\n0.5;-999;-999\n1.0;0.1;2\n")  # in two
+    assert main([*argv, str(tmp_path / "o2")]) == 0  # warnings do not change the exit code
+    out = capsys.readouterr().out
+    assert "-> a.csv (1 points)\n" in out
+    assert "-> b.csv (1 points, 1 warning)\n" in out
+    assert "-> c.csv (2 points, 2 warnings)\n" in out
+    last = 'warnings: listed under "warnings" in the *.provenance.json files'
+    assert out.splitlines()[-1] == last
+    for name, n in (("a", 0), ("b", 1), ("c", 2)):
+        path = tmp_path / "o2" / f"{name}.provenance.json"
+        assert len(json.loads(path.read_text(encoding="utf-8"))["warnings"]) == n
+    summary = (tmp_path / "o2" / "summary.csv").read_text(encoding="utf-8")
+    assert summary.splitlines()[0] == (
+        "source,status,reader,template,points,problems,first_problem,output,provenance"
+    )
+
+
+def test_convert_counts_warnings_of_converted_files_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The line of a file that needs review shows its first problem instead.
+    source, tpl = tmp_path / "a.csv", str(save_template(_template("-999"), tmp_path))
+    source.write_bytes(b"t/s;E/V;I/mA\n0.5;-999;x\n1.0;0.1;2\n")
+    argv = ["convert", str(source), "--template", tpl, "--out", str(tmp_path / "out")]
+    assert main(argv) == 1
+    out = capsys.readouterr().out
+    assert "needs_review" in out
+    assert " warning" not in out and "warnings:" not in out
+
+
+def test_the_warning_count_shows_no_masked_value(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The repeated line is a warning; the operator is masked by --redact.
+    source, tpl = tmp_path / "a.csv", str(save_template(_template("-999"), tmp_path))
+    source.write_bytes(
+        b"Operator: Jane Doe\nOperator: Jane Doe\nt/s;E/V;I/mA\n0.5;-999;1.5\n1.0;0.1;2\n"
+    )
+    out_dir = tmp_path / "out"
+    argv = ["convert", str(source), "--template", tpl, "--out", str(out_dir), "--redact"]
+    assert main(argv) == 0
+    shown = capsys.readouterr()
+    assert "(2 points, 2 warnings)" in shown.out
+    written = (out_dir / "a.provenance.json").read_text(encoding="utf-8")
+    assert "Jane" not in shown.out + shown.err + written
+
+
 # --------------------------------------------------------------------------- make-template
 
 

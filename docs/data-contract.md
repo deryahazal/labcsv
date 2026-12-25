@@ -42,6 +42,10 @@ decimal mark and unit.
 | `unsupported` | No table, or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 
+A warning does not change the state. `labcsv convert` shows the number of
+warnings of each converted file (`(204 points, 1 warning)`); their text is under
+`warnings` in the provenance record.
+
 A provenance record and a summary row are written for every state. One file's
 problem never stops the others.
 

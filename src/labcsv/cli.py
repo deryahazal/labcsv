@@ -231,7 +231,8 @@ def _convert(args: argparse.Namespace, out: TextIO) -> int:
 
     width = max((len(s.value) for s in Status), default=0)
     for o in report.outcomes:
-        detail = f"-> {o.output.as_posix()} ({o.points} points)" if o.output else ""
+        noted = f", {o.warnings} warning{'s' if o.warnings > 1 else ''}" if o.warnings else ""
+        detail = f"-> {o.output.as_posix()} ({o.points} points{noted})" if o.output else ""
         if o.problems:
             more = f" (+{len(o.problems) - 1} more)" if len(o.problems) > 1 else ""
             detail = f"{o.problems[0]}{more}"
@@ -239,6 +240,8 @@ def _convert(args: argparse.Namespace, out: TextIO) -> int:
     counts = ", ".join(f"{report.count(s)} {s.value}" for s in Status if report.count(s))
     out.write(f"\n{len(report.outcomes)} file(s): {counts or 'none found'}\n")
     out.write(f"output: {out_dir} (see summary.csv and *.provenance.json)\n")
+    if any(o.output and o.warnings for o in report.outcomes):
+        out.write('warnings: listed under "warnings" in the *.provenance.json files\n')
 
     if report.count(Status.ERROR):
         return EXIT_ERROR

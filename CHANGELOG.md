@@ -43,14 +43,16 @@ prepared for that release.
   ambiguities and the results are the same as before.
 - A value at or beyond the limits of a float64 column (for example `1E400`, which
   would become infinity) now makes the file `needs_review`; it used to be written as it was.
+- `labcsv convert` shows how many warnings a converted file has, and a last line
+  says where to read them. Exit codes and `summary.csv` are unchanged.
 
 ### Fixed
 - A cell with an extreme exponent such as `1E9999999999999999999` is a problem
   with its line and column (`needs_review`). It used to stop the whole file with
   the state `error`, and `labcsv.convert` raised an exception.
-- Gamry files: a declared row count or note count too long to read (more than
-  640 digits) is a warning and is not used, like a count that is not a number.
-  It used to give the state `error`.
+- Gamry files: a count too long to read (more than 640 digits) no longer gives
+  the state `error`. A declared row count of that length is a problem
+  (`needs_review`), a note count a warning.
 
 ## [0.1.2] - 2026-12-01
 

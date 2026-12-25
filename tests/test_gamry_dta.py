@@ -168,20 +168,26 @@ COUNTED = (
 
 
 @pytest.mark.parametrize("digits", [641, 5000])
-def test_counts_too_long_to_read_are_not_used(tmp_path: Path, digits: int) -> None:
+def test_a_row_count_too_long_to_read_needs_review(tmp_path: Path, digits: int) -> None:
     # int() refuses such a text, depending on the Python version and its settings.
     count = "9" * digits
     pf = read_file(_dta(tmp_path, COUNTED.format(notes=count, rows=count)))
     assert pf.blocks[0].declared_rows is None
-    assert pf.warnings == (
-        f"line 3: NOTES count with {digits} digits is too long to read",
-        f"line 4: table CURVE row count with {digits} digits is too long to read; "
-        "the row count is not checked",
-    )
+    assert pf.warnings == (f"line 3: NOTES count of {digits} digits is not used",)
     template = template_from_file(pf, template_id="t", version=1)
     r = convert_parsed(pf, template, file_id="x")
+    assert r.status is Status.NEEDS_REVIEW
+    assert [p.describe() for p in r.problems] == [
+        f"line 4: table CURVE declares a row count of {digits} digits, more rows than any file has"
+    ]
+
+
+def test_a_note_count_too_long_to_read_is_a_warning(tmp_path: Path) -> None:
+    pf = read_file(_dta(tmp_path, COUNTED.format(notes="9" * 5000, rows=1)))
+    r = convert_parsed(pf, template_from_file(pf, template_id="t", version=1), file_id="x")
     assert r.status is Status.CONVERTED
     assert r.points[0].values["current_A"] == D("0.0015")
+    assert r.warnings == ("line 3: NOTES count of 5000 digits is not used",)
 
 
 def test_the_longest_count_that_is_read_is_checked(tmp_path: Path) -> None:
