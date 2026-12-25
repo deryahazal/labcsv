@@ -161,6 +161,29 @@ def test_non_ascii_or_bad_counts_do_not_crash(tmp_path: Path, count: str) -> Non
     assert sum("is not a number" in w for w in pf.warnings) == 2
 
 
+@pytest.mark.parametrize(
+    ("open_circuit", "potential", "status"),
+    [
+        ("0,25", "1.234", Status.NEEDS_REVIEW),
+        ("0,25", "0.234", Status.CONVERTED),  # 0.234 shows the dot itself
+        ("0.25", "1.234", Status.CONVERTED),
+    ],
+)
+def test_the_other_mark_in_a_table_not_converted(
+    tmp_path: Path, open_circuit: str, potential: str, status: Status
+) -> None:
+    text = (
+        f"EXPLAIN\nTAG\tCV\nOCVCURVE\tTABLE\n\tPt\tT\tVf\n\t#\ts\tV\n\t0\t1\t{open_circuit}\n"
+        f"CURVE\tTABLE\n\tPt\tT\tVf\tIm\n\t#\ts\tV\tA\n\t0\t1\t{potential}\t2\n"
+    )
+    pf = read_file(_dta(tmp_path, text))
+    t = template_from_file(pf, template_id="t", version=1, tables="CURVE", decimal=".")
+    r = convert_parsed(pf, t, file_id="x")
+    assert r.status is status
+    expected = [(6, "Vf")] if status is Status.NEEDS_REVIEW else []
+    assert [(p.line, p.column) for p in r.problems] == expected
+
+
 COUNTED = (
     "EXPLAIN\nTAG\tCV\nNOTES\tNOTES\t{notes}\t&Notes\nCURVE\tTABLE\t{rows}\n"
     "\tPt\tT\tVf\tIm\n\t#\ts\tV\tA\n\t0\t0.5\t0.25\t1.5E-3\n"

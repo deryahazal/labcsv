@@ -182,13 +182,17 @@ def _numeric_share(row: Sequence[str]) -> tuple[int, int, int]:
     return sum(numeric), missing, len(nonempty)
 
 
+def mostly_numbers(numbers: int, missing: int, filled: int) -> bool:
+    """The rule for a numeric row or column: a number, and at most half text."""
+    return numbers > 0 and 2 * (numbers + missing) >= filled
+
+
 def is_numeric_row(row: Sequence[str]) -> bool:
     """At least one numeric cell, and at least half of the non-empty cells numeric.
 
     Missing-value tokens such as ``NaN`` count with the numbers here.
     """
-    numeric, missing, nonempty = _numeric_share(row)
-    return numeric > 0 and 2 * (numeric + missing) >= nonempty
+    return mostly_numbers(*_numeric_share(row))
 
 
 _HAS_LETTER = re.compile(r"[^\W\d_]")
@@ -421,7 +425,7 @@ def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
                 numbers.append(c)
             elif is_missing_token(c):
                 missing += 1
-        if numbers and 2 * (len(numbers) + missing) >= len(column):
+        if mostly_numbers(len(numbers), missing, len(column)):
             cells.extend(numbers)
     return cells
 

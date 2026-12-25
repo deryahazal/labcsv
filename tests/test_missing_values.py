@@ -9,14 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 import labcsv
 from labcsv.batch import convert_path
 from labcsv.cli import main
 from labcsv.convert import ConversionResult, Status, convert_parsed, iter_rows
-from labcsv.readers import read_file
+from labcsv.readers import ParsedFile, read_file
 from labcsv.template import (
     Template,
     TemplateError,
@@ -35,6 +35,7 @@ FIELDS = {
     "potential_V": {"source": "E/V", "unit": "V"},
     "current_A": {"source": "I/mA", "unit": "mA"},
 }
+SI_FACTORS = [("time_s", "1"), ("potential_V", "1"), ("current_A", "0.001")]
 
 
 def _template(
@@ -194,8 +195,8 @@ def test_a_code_with_the_other_mark_is_not_hidden_when_the_values_are_ambiguous(
     t = _template("-999.0", "-999,0", decimal=in_template)
     r = _convert(tmp_path, THOUSANDS_LIKE, t, decimal=option)
     assert r.status is Status.NEEDS_REVIEW
-    assert [(p.line, p.column) for p in r.problems] == [(2, "E/V")]
-    assert "'-999,0' in this file speaks against it" in r.problems[0].reason
+    assert [(p.line, p.column) for p in r.problems] == [(2, "I/mA")]
+    assert "'-999,0' points to the decimal mark ','" in r.problems[0].reason
 
 
 @pytest.mark.parametrize(
@@ -254,29 +255,63 @@ def test_a_code_in_an_unmapped_column_still_counts_for_the_mark(tmp_path: Path) 
 cells = st.sampled_from("0.5|1,5|1.234|1,234|7|-999|-999,0|-999.0| NaN|NaN|nan||x|-".split("|"))
 
 
-@settings(max_examples=50, suppress_health_check=[HealthCheck.function_scoped_fixture])
+# No deadline: every example writes and reads two files.
+@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(st.lists(st.tuples(cells, cells, cells), max_size=6), st.sampled_from([None, ".", ","]))
+# The comma of the code makes ',' the likelier delimiter: the table is another one.
+@example([("0.5", "0.5", "-999,0"), ("1,5", "x", "x"), ("1,5", "x", "x")], None)
 def test_a_declared_code_acts_like_an_empty_cell(
     tmp_path: Path, rows: list[tuple[str, str, str]], decimal: str | None
 ) -> None:
-    def text(rows: list[tuple[str, ...]]) -> str:
-        return "\n".join(["t/s;E/V;I/mA", "1;2;3", *(";".join(r) for r in rows)]) + "\n"
-
     codes = ("NaN", "-999,0")
-    emptied = [tuple("" if c.strip() in codes else c for c in r) for r in rows]
-    a = _convert(tmp_path, text(list(rows)), _template(*codes, decimal=decimal))
-    b = _convert(tmp_path, text(emptied), _template(decimal=decimal))
+    path = tmp_path / "f.csv"
+
+    def read(rows: list[tuple[str, ...]]) -> ParsedFile:
+        lines = ["t/s;E/V;I/mA", "1;2;3", *(";".join(r) for r in rows)]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return read_file(path)
+
+    def layout(pf: ParsedFile) -> tuple[Any, ...]:
+        return pf.delimiter, [(b.columns, b.units, [r.line for r in b.rows]) for b in pf.blocks]
+
+    coded = read(list(rows))
+    emptied = read([tuple("" if c.strip() in codes else c for c in r) for r in rows])
+    a = convert_parsed(coded, _template(*codes, decimal=decimal), file_id="x")
+
+    # Whatever the layout: a converted file has the written values, codes empty.
+    if a.status is Status.CONVERTED:
+        written = [("1", "2", "3"), *rows]
+        assert [p.source_line for p in a.points] == list(range(2, len(written) + 2))
+        for point, row in zip(a.points, written, strict=True):
+            for (target, factor), cell in zip(SI_FACTORS, row, strict=True):
+                text = cell.strip()
+                value = None if text in ("", *codes) else D(text.replace(",", ".")) * D(factor)
+                assert point.values[target] == value
+
+    # With the same layout, only the counts tell a code from an empty cell.
+    if layout(coded) != layout(emptied):
+        return
+    b = convert_parsed(emptied, _template(decimal=decimal), file_id="x")
     assert (a.points, a.drift) == (b.points, b.drift)
-    # The one difference: a code may speak against the mark of ambiguous values.
+    # One more difference: a code may point to the other mark for ambiguous values.
     extra = [p for p in a.problems if p not in b.problems]
     assert [p for p in a.problems if p not in extra] == list(b.problems)
-    assert len(extra) <= 1 and all("speaks against it" in p.reason for p in extra)
+    assert len(extra) <= 1 and all("points to the decimal mark" in p.reason for p in extra)
     assert a.status is (Status.NEEDS_REVIEW if extra else b.status)
     assert (a.decimal, a.ambiguities) == (b.decimal, b.ambiguities)
     if not a.drift:
-        coded = sum(n for found in a.missing_codes.values() for n in found.values())
-        assert a.missing_cells + coded == b.missing_cells
-        assert coded == sum(c.strip() in codes for r in rows for c in r)
+        coded_cells = sum(n for found in a.missing_codes.values() for n in found.values())
+        assert a.missing_cells + coded_cells == b.missing_cells
+        assert coded_cells == sum(c.strip() in codes for r in rows for c in r)
+
+
+def test_a_code_can_change_the_delimiter_but_not_a_value(tmp_path: Path) -> None:
+    # Split at ',' three lines look numeric, split at ';' only two do.
+    text = "t/s;E/V;I/mA\n1;2;3\n0.5;0.5;-999,0\n1,5;x;x\n1,5;x;x\n"
+    r = _convert(tmp_path, text, _template("-999,0"))
+    assert r.status is Status.NEEDS_REVIEW
+    assert r.drift[0].key == "delimiter"
+    assert (r.drift[0].expected, r.drift[0].found) == (";", ",")
 
 
 # --------------------------------------------------------------------------- table layout
