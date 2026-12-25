@@ -28,10 +28,10 @@ With ``Nb header lines : 3`` there is no preamble at all.
 
 Line accounting: the signature, the count line and the column header are
 ``header``; other preamble lines are ``meta`` or ``blank``; data rows are
-``data``. A row with the wrong number of fields and a loop line that does not
-fit the others are ``issue``. If the column header is not where line 2 says,
-nothing is read as data: the reason is a warning, the lines are ``issue``, and
-the file has no table.
+``data``. A row with the wrong number of fields, a last field that was cut off
+and a loop line that does not fit the others are ``issue``. If the column header
+is not where line 2 says, nothing is read as data: the reason is a warning, the
+lines are ``issue``, and the file has no table.
 
 The last loop range is the only row count in the format; it is kept as the
 declared row count, so that a truncated file can be detected.
@@ -82,6 +82,7 @@ _LOOPS = "Number of loops"
 _MODIFIED = "Modify on"
 # Names that fill several lines or start a block; repeating is not a conflict.
 _REPEATABLE = frozenset({"Comments", _MODIFIED})
+_FIXED_FORM = re.compile(r"9[.,]9+E\+999")
 _WIDTH = 20  # characters per parameter column
 # The only characters outside ASCII that the format itself writes: micro sign,
 # superscript two and three, degree sign.
@@ -125,6 +126,10 @@ class BiologicMptReader:
             source.append(SourceLine(header + 1, lines[header], LineKind.HEADER, BLOCK_ID))
             for i in range(header + 1, len(lines)):
                 source.append(_data_line(i + 1, lines[i], len(columns), rows))
+            reason = _cut_in_last_field(rows)
+            if reason is not None:
+                cut = rows.pop().line
+                source[cut - 1] = SourceLine(cut, lines[cut - 1], LineKind.ISSUE, BLOCK_ID, reason)
         warnings += preamble.warnings
 
         blocks: tuple[Block, ...] = ()
@@ -245,6 +250,31 @@ def _data_line(number: int, raw: str, width: int, rows: list[RawRow]) -> SourceL
     return SourceLine(number, raw, LineKind.DATA, BLOCK_ID)
 
 
+def _cut_in_last_field(rows: list[RawRow]) -> str | None:
+    """Why the last row looks cut inside its last field, else ``None``.
+
+    Such a row still has the right number of fields, but ``2.50E-001`` cut to
+    ``2.50E-00`` or ``2.5`` is another number. It shows only if all rows above
+    write the last column in one form, with an exponent of three digits and
+    always as many digits before it. The usual exports do. Numbers of varying
+    length give no sign.
+    """
+    *above, last = [_form(row.cells[-1]) for row in rows] or [""]
+    forms = set(above)
+    if len(forms) != 1:
+        return None
+    (form,) = forms
+    if _FIXED_FORM.fullmatch(form) is None or last == form or not form.startswith(last):
+        return None
+    text = rows[-1].cells[-1].strip()
+    return f"the last field {text!r} is shorter than in every row above (truncated file?)"
+
+
+def _form(cell: str) -> str:
+    """``-2.50E-001`` -> ``9.99E+999``."""
+    return re.sub("[0-9]", "9", cell.strip().removeprefix("-")).replace("E-", "E+")
+
+
 # --------------------------------------------------------------------------- preamble
 
 
@@ -265,7 +295,7 @@ class _Preamble:
         """Classify ``lines[start:end]`` and collect their metadata."""
         source: list[SourceLine] = []
         technique = None
-        if end > 5 and not lines[2].strip() and lines[3].strip() and not lines[4].strip():
+        if end >= 5 and not lines[2].strip() and lines[3].strip() and not lines[4].strip():
             technique = 3
             self.meta[TECHNIQUE] = MetaValue(lines[3].strip(), 4)
         elif end > 2:

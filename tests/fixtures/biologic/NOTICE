@@ -41,7 +41,8 @@ e998c0dc3b3926d7ecc09ea866607e7c547cbde7bb72121b9d5624c958e5ce48  RDE_Butyl_ORR.
 Notes on the content (checked by hand):
 - multiple_techniques_dataset_01_05_CA_C01.mpt: chronoamperometry with three
   potential steps (column Ns), dot decimal, 204 rows, no loop block; the column
-  "error" is 1 on lines 62, 72, 169 and 170.
+  "error" is 1 on lines 62, 72, 169 and 170, so LabCSV reports the file as
+  needs_review.
 - 2022-09-19 11_27_59 test-21_01_01_CV_C01.mpt: cyclic voltammetry, one cycle,
   comma decimal, 1170 rows, no loop block.
 - v1150_CA.mpt: chronoamperometry, comma decimal, 80 rows, loop block with four

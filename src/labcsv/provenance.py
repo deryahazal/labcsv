@@ -118,11 +118,22 @@ class Redactor:
                 text = re.sub(rf"(?<![\w.]){re.escape(v)}(?![\w.])", REDACTED, text)
         return _PATH_IN_TEXT.sub(_mask_path, text)
 
+    def value(self, value: str) -> str:
+        """Mask a whole value that is not sensitive by its own name.
+
+        A value equal to a sensitive one is masked even if it is short
+        (``Bob``). Only numbers of up to three characters are kept: a model
+        number 1 must not hide every other 1.
+        """
+        text = value.strip()
+        if text in self.values and (len(text) >= _MIN_BARE or _HAS_LETTER.search(text)):
+            return REDACTED
+        return self.text(value)
+
     def condition(self, name: str, c: ConditionValue) -> ConditionValue:
-        """Mask a condition by its own name or file key, never by its value alone."""
-        if self.sensitive_condition(name, c):
-            return replace(c, value=REDACTED)
-        return c
+        """Mask a condition by its name or file key, else like any other value."""
+        hidden = self.sensitive_condition(name, c)
+        return replace(c, value=REDACTED if hidden else self.value(c.value))
 
 
 def _mask_path(m: re.Match[str]) -> str:
@@ -157,7 +168,7 @@ def _metadata(meta: Mapping[str, MetaValue], r: Redactor | None) -> dict[str, An
     for key, mv in meta.items():
         value = mv.value
         if r is not None:
-            value = REDACTED if r.hides(key, value) else r.text(value)
+            value = REDACTED if r.hides(key, value) else r.value(value)
         out[key] = {"value": value, "line": mv.line}
     return out
 

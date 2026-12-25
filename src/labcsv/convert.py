@@ -438,7 +438,7 @@ def convert_parsed(
         )
         points += block_points
         missing += block_missing
-        flagged += _check_flags(pf.reader, block, problems, warnings)
+        flagged += _check_flags(pf.reader, block, problems)
     if not points:
         names = ", ".join(b.id for b in fitting)
         problems.append(Problem(f"no data rows in table {names}", line=first.header_line))
@@ -564,58 +564,33 @@ def _other_mark_elsewhere(
     return None
 
 
-@dataclass(frozen=True)
-class FlagColumn:
-    """A column in which an instrument marks the condition of each point."""
-
-    column: str
-    clean: str  # a clean point holds only this character
-    review: bool  # True: each flagged point is a problem; False: one warning
-
-
-# By reader. A flag is reported as it is, not interpreted.
-# - Gamry documents "Over" as "a code indicating various kinds of error
-#   conditions"; the meaning of each character is not documented.
-# - The EC-Lab manual names "error" an error bit and says nothing more. It is
-#   often set in ordinary files, mostly on the first row after a potential step.
-FLAG_COLUMNS: dict[str, FlagColumn] = {
-    "gamry_dta": FlagColumn("Over", ".", review=True),
-    "biologic_mpt": FlagColumn("error", "0", review=False),
+# Columns in which an instrument marks the condition of each point, by reader:
+# name, the character that fills the cell of a clean point, and what a flag says.
+# A flag is reported as it is, not interpreted: Gamry documents "Over" only as
+# "a code indicating various kinds of error conditions", and the EC-Lab manual
+# calls "error" an error bit and says nothing more.
+FLAG_COLUMNS: dict[str, tuple[str, str, str]] = {
+    "gamry_dta": ("Over", ".", "the instrument reported an error condition for this point"),
+    "biologic_mpt": ("error", "0", "EC-Lab set its error flag on this row"),
 }
-_MAX_FLAG_LINES = 5
 
 
-def _check_flags(reader: str, block: Block, problems: list[Problem], warnings: list[str]) -> int:
-    """Report the rows whose flag column is not clean; return how many."""
+def _check_flags(reader: str, block: Block, problems: list[Problem]) -> int:
+    """Report every row whose flag column is not clean; return how many."""
     spec = FLAG_COLUMNS.get(reader)
-    if spec is None or spec.column not in block.columns:
+    if spec is None or spec[0] not in block.columns:
         return 0
-    index = block.column_index(spec.column)
-    flagged: list[RawCell] = []
+    column, clean, meaning = spec
+    index = block.column_index(column)
+    flagged = 0
     for row in block.rows:
         text = row.cells[index].strip()
-        if text and set(text) != {spec.clean}:
-            flagged.append(RawCell(text, row.line, index))
-    if spec.review:
-        problems += [
-            Problem(
-                f"instrument flag {cell.text!r}: the instrument reported an error "
-                "condition for this point",
-                line=cell.line,
-                column=spec.column,
+        if text and set(text) != {clean}:
+            flagged += 1
+            problems.append(
+                Problem(f"instrument flag {text!r}: {meaning}", line=row.line, column=column)
             )
-            for cell in flagged
-        ]
-    elif flagged:
-        shown = ", ".join(str(cell.line) for cell in flagged[:_MAX_FLAG_LINES])
-        lines = "line" if len(flagged) == 1 else "lines"
-        more = ", ..." if len(flagged) > _MAX_FLAG_LINES else ""
-        warnings.append(
-            f"column {spec.column!r} is not {spec.clean!r} in {len(flagged)} row(s) "
-            f"({lines} {shown}{more}); the manufacturer does not document what this "
-            "means, so check these points"
-        )
-    return len(flagged)
+    return flagged
 
 
 # --------------------------------------------------------------------------- output

@@ -34,9 +34,10 @@ prepared for that release.
 - BioLogic EC-Lab text exports (`.mpt`) for chronoamperometry and cyclic
   voltammetry (CV, CVA), status beta. The column header is taken from line 2 and
   checked, the loop block gives the declared number of rows, and parameters keep
-  their line numbers. A date and time in `time/s` is never converted. A column
-  `error` that is not 0 gives a warning with the lines and is counted in
-  `flagged_points`.
+  their line numbers. A date and time in `time/s` is never converted. A point
+  whose column `error` is not 0 makes the file `needs_review`, like Gamry `Over`,
+  and is counted in `flagged_points`. A last field that was cut off is recognised
+  where the rows above have one number format.
 - `make-template` maps `time/s`, `Ewe/V` and the current column of EC-Lab files,
   asks if there are two current columns, and pins the technique. Templates
   `biologic-mpt-ca.v1` and `biologic-mpt-cv.v1`; a template records the exact
@@ -47,7 +48,8 @@ prepared for that release.
 ### Changed
 - `--redact` masks user, file, folder, host, address, device, channel, setting
   file and comments of EC-Lab files. For every format, a masked value is now also
-  masked where it occurs inside other metadata, and so are absolute paths.
+  masked where it occurs in other metadata and conditions, and so are absolute
+  paths. The limits are in docs/data-contract.md.
 - A file whose selected tables have no data rows is `needs_review`; it used to be
   converted to an empty table. `inspect` reports it too.
 - Date and time text in a time column is one problem for the column instead of

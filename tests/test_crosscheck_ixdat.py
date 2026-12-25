@@ -12,6 +12,8 @@ The tests are skipped unless the optional extra is installed:
 
 Known differences, kept on purpose:
 
+- ixdat does not look at the column ``error``; LabCSV sends a file with a flagged
+  point to review.
 - ixdat reads a value it cannot parse, such as ``XXX``, as 0 with a warning;
   LabCSV sends the file to review.
 - ixdat does not compare the loop block with the number of rows; LabCSV reports
@@ -80,17 +82,18 @@ def _assert_same(path: Path, template: Template | None = None) -> tuple[Conversi
 
 
 @pytest.mark.parametrize(
-    ("path", "template", "rows"),
+    ("path", "template", "rows", "flagged"),
     [
-        (CA, "biologic-mpt-ca.v1.json", 204),
-        (CV, "biologic-mpt-cv.v1.json", 1170),
-        (CA_LOOPS, None, 80),
+        (CA, "biologic-mpt-ca.v1.json", 204, 4),
+        (CV, "biologic-mpt-cv.v1.json", 1170, 0),
+        (CA_LOOPS, None, 80, 0),
     ],
     ids=["ca-dot", "cv-comma", "ca-loops-comma"],
 )
-def test_public_files_agree(path: Path, template: str | None, rows: int) -> None:
+def test_public_files_agree(path: Path, template: str | None, rows: int, flagged: int) -> None:
     ours, theirs = _assert_same(path, load_template(TEMPLATES / template) if template else None)
-    assert ours.status is Status.CONVERTED
+    assert ours.status is (Status.NEEDS_REVIEW if flagged else Status.CONVERTED)
+    assert ours.flagged_points == len(ours.problems) == flagged
     assert len(ours.points) == rows
     assert theirs.reader.ec_technique == read_file(path).meta["Technique"].value
     header_line = read_file(path).blocks[0].header_line
@@ -109,6 +112,11 @@ def test_truncated_file_is_only_reported_by_labcsv(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- generated files
 
 values = st.decimals(min_value=Decimal("-10"), max_value=Decimal("10"), places=9)
+TECHNIQUES = [
+    "Cyclic Voltammetry",
+    "Cyclic Voltammetry Advanced",
+    "Chronoamperometry / Chronocoulometry",
+]
 steps = st.decimals(min_value=Decimal("0.0001"), max_value=Decimal("5"), places=4)
 
 
@@ -124,7 +132,7 @@ def mpt_files(draw: st.DrawFn) -> str:
 
     preamble = [
         "",
-        draw(st.sampled_from(["Cyclic Voltammetry", "Chronoamperometry / Chronocoulometry"])),
+        draw(st.sampled_from(TECHNIQUES)),
         "",
         "User : ",
         "Acquisition started on : 01/02/2027 12:00:00",
@@ -156,4 +164,6 @@ def test_generated_files_agree(tmp_path: Path, text: str) -> None:
     path = tmp_path / "generated.mpt"
     path.write_bytes(text.encode("cp1252"))
     ours, _ = _assert_same(path)
-    assert ours.status is Status.CONVERTED, [p.describe() for p in ours.problems]
+    flagged = sum(p.aux["error"] == "1" for p in ours.points)
+    assert ours.flagged_points == len(ours.problems) == flagged
+    assert ours.status is (Status.NEEDS_REVIEW if flagged else Status.CONVERTED)

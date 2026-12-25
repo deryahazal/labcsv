@@ -38,7 +38,7 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, date and time in a time column, fewer rows than declared, no data rows, repeated table name, selected tables with different columns or units (only those like the first one are converted), point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
+| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, date and time in a time column, fewer rows than declared, no data rows, repeated table name, selected tables with different columns or units (only those like the first one are converted), point flagged by the instrument (Gamry `Over`, EC-Lab `error`), last field cut off (EC-Lab), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
 | `unsupported` | No table (also an EC-Lab file whose column header is not where line 2 says), or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
 
@@ -119,8 +119,8 @@ when complete.
   with the matched cells left out. `labcsv inspect` uses no template and shows
   the file with every cell counted.
 - `flagged_points` counts the points the instrument marked: Gamry `Over` that is
-  not all dots (`needs_review`) and EC-Lab `error` that is not `0` (a warning, see
-  [supported-exports.md](supported-exports.md)).
+  not all dots and EC-Lab `error` that is not `0`. Each of them is a problem
+  (`needs_review`, see [supported-exports.md](supported-exports.md)).
 - `output` is `null` unless the file was `converted`.
 - `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
   OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
@@ -129,10 +129,15 @@ when complete.
   `Loaded Setting File` and `Comments`, and a serial number such as `SN 0763`
   taken from them. The same values are masked wherever else they
   appear: other metadata, conditions and conflicts (also a `--set` value whose name is one of
-  these keys), problems, warnings, error records and `summary.csv`. In
-  messages a value is masked where it is quoted or a whole word; absolute
-  paths are masked whole, spaces included. Line numbers and column names
-  stay.
+  these keys), problems, warnings, error records and `summary.csv`.
+  Limits: a metadata or condition value that equals a masked one is masked too,
+  except numbers of up to three characters. Inside longer text a value is masked
+  where it is quoted, or where it is a whole word of at least four characters
+  with a letter in it (or an IP address). So `Bob` stays in `made by Bob`, and a
+  serial number stays if it is spelled in another way (`0763` or `SN0763` for
+  `SN 0763`). Absolute paths are masked whole, spaces included; text that only
+  looks like one is masked as well, such as the end of `kOhm /mol/kg`. Line
+  numbers and column names stay. Read a record before you share it.
   `source.path_relative` is always relative to the input folder. Names of files
   and folders below the input folder are not masked, and `aux__` columns are not
   changed: rename a file whose own name identifies somebody.

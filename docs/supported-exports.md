@@ -106,15 +106,27 @@ What needs attention:
   time (`11/20/2024 11:38:41.707`) under the same name. It is never converted:
   the file is `needs_review` with one problem that names the first line and the
   number of cells. Export the file again with elapsed time.
-- **`error` is not 0.** The points are converted, with one warning that gives the
-  number of rows and the first lines, and are counted in `flagged_points`. This
-  differs from Gamry `Over` on purpose: the manual calls `error` an error bit and
-  says nothing more, and it is set in ordinary files, mostly on the first row
-  after a potential step.
+- **`error` is not 0.** The file is `needs_review`, with one problem per flagged
+  line, as for Gamry `Over`; the lines are counted in `flagged_points`. The manual
+  calls `error` an error bit and says nothing more, so LabCSV does not interpret
+  it. Of 29 flagged rows in 25 public CA, CV and CVA files, 14 (from 3 files)
+  hold a current of 2.5 times the `I Range` given in the preamble; one CVA file has
+  the same value, -0.25009 mA with a range of 100 µA, on 9 rows. Look at the lines
+  named in the problems. If you accept them,
+  `labcsv.convert(...).rows(allow_review=True)` gives the data, with the flag in
+  `aux__error`. **A missing flag does not prove a good reading.** The manual
+  (v10.38) gives 2.4 times the `I Range` as the maximum measurable current, and
+  public files contain rows above this limit without the flag. LabCSV does not
+  check the current against the range.
 - **Truncated files.** If the file has a loop block (`Loop 3 from point number 60
   to 79`), its last point gives the number of rows and a shorter file is
-  `needs_review`. Most files have no loop block. A file that was cut at a line
-  end can then not be recognised.
+  `needs_review`. A cut inside a row shows in the number of its fields. A cut
+  inside the last field shows only if every row above writes that column in one
+  form, such as `2.502283725973355E-001`, which most exports do; the line is then
+  an issue. Two cases cannot be recognised: a file without a loop block that was
+  cut at a line end, and, with or without a loop block, a cut inside the last
+  field when the numbers of that column vary in length (`0,000974524359`) or the
+  file has a single row.
 - **No data rows.** Such a file is `needs_review`, never `converted`.
 - **`Modify on` blocks** list parameters that were changed during the run. The
   file is converted with a warning, since the parameters listed first do not apply
@@ -155,6 +167,11 @@ Not known:
 Cross-check: `tests/test_crosscheck_ixdat.py` compares every row and column with
 ixdat (>= 0.5), an independent reader, on the public test files and on generated
 files with either decimal mark. The differences are intended: ixdat reads a text
-such as `XXX` as 0 and does not compare the loop block with the number of rows.
+such as `XXX` as 0, does not look at `error`, and does not compare the loop block
+with the number of rows. The public files in the repository are two CA files and
+one CV file with a single cycle. CVA and several cycles are tested there with
+generated files only. On 2026-12-25 the same comparison was run once on 26 public
+CA, CV and CVA files (139325 rows, 6 of the files CVA) that are not all in the
+repository: every row and column agreed.
 
 Status moves from **beta** to **tested** under the same rule as for Gamry files.

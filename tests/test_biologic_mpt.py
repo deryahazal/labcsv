@@ -17,6 +17,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+import labcsv
 from labcsv import cli
 from labcsv.convert import ConversionResult, Status, convert_parsed
 from labcsv.lines import LineKind
@@ -162,8 +163,10 @@ def test_ca_metadata() -> None:
 
 
 def test_ca_values() -> None:
+    """The file needs review only because of its flagged points; see the next test."""
     _, r = _convert(CA, CA_TEMPLATE)
-    assert r.status is Status.CONVERTED
+    assert r.status is Status.NEEDS_REVIEW
+    assert {p.column for p in r.problems} == {"error"}
     by_line = {p.source_line: p for p in r.points}
     assert len(by_line) == 204
     # line 62: 6.005809868421056E+002  4.9797375E-002  -3.640213997266856E-002 mA
@@ -188,21 +191,53 @@ def test_ca_values() -> None:
     assert "cycle number" in r.aux_columns
 
 
-def test_error_column_is_a_warning() -> None:
+def test_flagged_points_need_review() -> None:
     """Lines 62, 72, 169 and 170 of the CA file hold a 1 in the column ``error``."""
     _, r = _convert(CA, CA_TEMPLATE)
-    assert r.problems == ()
-    assert r.flagged_points == 4
-    (warning,) = r.warnings
-    assert warning.startswith("column 'error' is not '0' in 4 row(s) (lines 62, 72, 169, 170);")
+    assert (r.status, r.flagged_points, r.warnings) == (Status.NEEDS_REVIEW, 4, ())
+    reason = "instrument flag '1': EC-Lab set its error flag on this row"
+    assert [(p.line, p.column, p.reason) for p in r.problems] == [
+        (line, "error", reason) for line in (62, 72, 169, 170)
+    ]
     assert [p.source_line for p in r.points if p.aux["error"] == "1"] == [62, 72, 169, 170]
 
 
-def test_error_warning_names_the_first_lines_only(tmp_path: Path) -> None:
-    rows = tuple(("2", "1", f"0.{k}", "0.5", "0.5", "0.1") for k in range(1, 8))
-    _, r = _convert(_mpt(tmp_path, rows=rows))
-    assert r.status is Status.CONVERTED
-    assert "in 7 row(s) (lines 11, 12, 13, 14, 15, ...)" in r.warnings[0]
+def test_ca_without_flags_converts(tmp_path: Path) -> None:
+    """The same file with a 0 in the four flagged cells."""
+    lines = CA.read_bytes().split(b"\r\n")
+    for number in (62, 72, 169, 170):
+        cells = lines[number - 1].split(b"\t")
+        assert cells[2] == b"1"
+        cells[2] = b"0"
+        lines[number - 1] = b"\t".join(cells)
+    p = tmp_path / "clean.mpt"
+    p.write_bytes(b"\r\n".join(lines))
+    _, r = _convert(p, CA_TEMPLATE)
+    assert (r.status, r.problems, r.warnings) == (Status.CONVERTED, (), ())
+    assert (len(r.points), r.flagged_points) == (204, 0)
+
+
+def test_cva_with_two_cycles(tmp_path: Path) -> None:
+    """A generated file: no public CVA file is in the repository."""
+    columns = (*COLUMNS[:-1], "<I>/mA", "cycle number")
+    rows = tuple(
+        ("2", "0", f"{k}.0", "0.5", f"0.{k}", f"{k}.5E-003", cycle)
+        for k, cycle in enumerate(("1.0", "1.0", "2.0", "2.0"))
+    )
+    preamble = ("", "Cyclic Voltammetry Advanced", "", "User : ", "")
+    pf, r = _convert(_mpt(tmp_path, preamble=preamble, columns=columns, rows=rows))
+    assert (r.status, r.problems, r.warnings) == (Status.CONVERTED, (), ())
+    assert r.conditions["technique"].value == "Cyclic Voltammetry Advanced"
+    assert pf.blocks[0].header_line == 8
+    assert [
+        (p.source_line, p.values["time_s"], p.values["current_A"], p.aux["cycle number"])
+        for p in r.points
+    ] == [
+        (9, D(0), D("0.0000005"), "1.0"),
+        (10, D(1), D("0.0000015"), "1.0"),
+        (11, D(2), D("0.0000025"), "2.0"),
+        (12, D(3), D("0.0000035"), "2.0"),
+    ]
 
 
 def test_ca_with_loops_and_comma() -> None:
@@ -415,6 +450,23 @@ def test_missing_technique_line_is_a_warning(tmp_path: Path) -> None:
     assert r.status is Status.CONVERTED
 
 
+def test_preamble_of_three_lines(tmp_path: Path) -> None:
+    """Blank, technique, blank: the shortest preamble that names the technique."""
+    pf, r = _convert(_mpt(tmp_path, preamble=("", "Cyclic Voltammetry", "")))
+    assert (pf.meta["Technique"].value, pf.meta["Technique"].line) == ("Cyclic Voltammetry", 4)
+    assert pf.warnings == ()
+    assert r.conditions["technique"].value == "Cyclic Voltammetry"
+
+
+def test_mixed_line_endings_are_a_warning(tmp_path: Path) -> None:
+    p = _mpt(tmp_path)
+    data = p.read_bytes()
+    p.write_bytes(data[: data.rindex(b"\r\n")] + b"\n" + data[data.rindex(b"\r\n") + 2 :])
+    pf, r = _convert(p)
+    assert (pf.line_ending, pf.warnings) == ("mixed", ("mixed line endings",))
+    assert (r.status, len(r.points)) == (Status.CONVERTED, 2)
+
+
 def test_only_unusual_characters_give_an_encoding_warning(tmp_path: Path) -> None:
     pf = read_file(_edit(tmp_path, CA, ("Electrolyte : ", "Electrolyte : " + chr(0xE9))))
     assert pf.warnings == ("not valid UTF-8; decoded as cp1252",)
@@ -503,6 +555,12 @@ def test_unusable_column_names(tmp_path: Path, columns: tuple[str, ...], reason:
     assert reason in pf.warnings[0]
 
 
+def test_only_one_extra_tab_is_ignored(tmp_path: Path) -> None:
+    pf = read_file(_mpt(tmp_path, header_tab="\t\t"))
+    assert pf.blocks == ()
+    assert "but it has no name for column 7" in pf.warnings[0]
+
+
 @pytest.mark.parametrize("header_tab", ["", "\t"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
 @pytest.mark.parametrize("signature", ["EC-Lab ASCII FILE", "BT-Lab ASCII FILE"])
@@ -547,6 +605,46 @@ def test_truncation_shows_against_the_loop_block(tmp_path: Path) -> None:
     assert [x.describe() for x in r.problems] == [
         "line 72: table 0 declares 80 rows but 79 were read (truncated file?)"
     ]
+
+
+FULL = "2.502283725973355E-001"
+
+
+@pytest.mark.parametrize("ending", ["", "\r\n"])
+@pytest.mark.parametrize("cut", [1, 2, 4, 5, 8, 21, 22])
+@pytest.mark.parametrize("loops", [False, True])
+def test_a_cut_inside_the_last_field(tmp_path: Path, loops: bool, cut: int, ending: str) -> None:
+    """The row keeps its number of fields, but 2.5E-00 or 2.5 is another current."""
+    block = ("Number of loops : 1", "Loop 0 from point number 0 to 4", "")
+    rows = tuple(("2", "0", f"{k}.0", "0.5", "0.5", "-" * (k % 2) + FULL) for k in range(5))
+    p = _mpt(tmp_path, preamble=(*PREAMBLE, *(block if loops else ())), rows=rows)
+    whole = p.read_bytes()
+    _, r = _convert(p)
+    assert (r.status, len(r.points)) == (Status.CONVERTED, 5)
+
+    p.write_bytes(whole[:-cut] + ending.encode("ascii"))
+    pf, r = _convert(p)
+    line = 18 if loops else 15
+    reason = f"the last field {FULL[:-cut]!r} is shorter than in every row above (truncated file?)"
+    assert _issues(pf) == {line: reason}
+    assert pf.counts().is_complete()
+    assert r.status is Status.NEEDS_REVIEW
+    assert [x.values["current_A"] for x in r.points] == [
+        D("0.0002502283725973355") * (-1) ** k for k in range(4)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("above", "last"),
+    [
+        (FULL, "XXX"),  # not the start of a number
+        (FULL, "-" + FULL),
+        ("0.25022", "0.250"),  # numbers of varying length: not recognised, as documented
+    ],
+)
+def test_other_last_fields_are_not_called_cut(tmp_path: Path, above: str, last: str) -> None:
+    rows = tuple(("2", "0", "0.1", "0.5", "0.5", x) for x in (above, above, last))
+    assert _issues(read_file(_mpt(tmp_path, rows=rows))) == {}
 
 
 @pytest.mark.parametrize(
@@ -727,6 +825,29 @@ def test_redaction_masks_everything_that_identifies(tmp_path: Path) -> None:
     assert record["metadata"]["Electrode material"]["value"] == "Au, cleaned by [redacted]"
 
 
+def test_redaction_of_short_values_and_serial_numbers(tmp_path: Path) -> None:
+    preamble = (
+        "",
+        "Cyclic Voltammetry",
+        "",
+        "User : Bob",
+        "Run on channel : 1",
+        "Device : SP-200 (SN 0763)",
+        "Electrolyte : Bob",
+        "Electrode material : stand SN 0763",
+        "Characteristic mass : 1",
+        "",
+    )
+    src = _mpt(tmp_path, preamble=preamble)
+    t = template_from_file(read_file(src), template_id="t", version=1, pins=["Electrolyte"])
+    record = labcsv.convert(src, t).provenance(redact=True)
+    shown = {k: v["value"] for k, v in record["metadata"].items()}
+    assert shown["Electrolyte"] == "[redacted]"  # equal to the user name
+    assert shown["Electrode material"] == "stand [redacted]"  # the serial number alone
+    assert shown["Characteristic mass"] == "1"  # not hidden by channel 1
+    assert "Bob" not in json.dumps(record)
+
+
 def test_redaction_of_the_public_files() -> None:
     from labcsv.api import convert
 
@@ -808,3 +929,6 @@ def test_damaged_files_never_convert_to_other_values(tmp_path: Path, at: int, in
     r = convert_parsed(pf, _own_template(read_file(CA_LOOPS)), file_id="x")
     if r.status is Status.CONVERTED:  # possible only once every row has been written
         assert len(r.points) == 80
+        if not insert.strip():  # only cut, perhaps closed with a line ending
+            _, whole = _convert(CA_LOOPS)
+            assert r.points == whole.points
