@@ -5,7 +5,11 @@
 ```bash
 python -m pip install -e ".[dev]"            # add ,crosscheck to run the gamry-parser cross-check
 ruff check . && ruff format --check . && mypy && python -m pytest
+python -m pytest --cov                       # with branch coverage; CI requires 90 %
 ```
+
+Optional: `python -m pip install pre-commit && pre-commit install` runs the
+ruff checks before each commit.
 
 ## Ground rules
 
