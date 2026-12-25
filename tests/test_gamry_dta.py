@@ -161,6 +161,67 @@ def test_non_ascii_or_bad_counts_do_not_crash(tmp_path: Path, count: str) -> Non
     assert sum("is not a number" in w for w in pf.warnings) == 2
 
 
+@pytest.mark.parametrize(
+    ("open_circuit", "potential", "status"),
+    [
+        ("0,25", "1.234", Status.NEEDS_REVIEW),
+        ("0,25", "0.234", Status.CONVERTED),  # 0.234 shows the dot itself
+        ("0.25", "1.234", Status.CONVERTED),
+    ],
+)
+def test_the_other_mark_in_a_table_not_converted(
+    tmp_path: Path, open_circuit: str, potential: str, status: Status
+) -> None:
+    text = (
+        f"EXPLAIN\nTAG\tCV\nOCVCURVE\tTABLE\n\tPt\tT\tVf\n\t#\ts\tV\n\t0\t1\t{open_circuit}\n"
+        f"CURVE\tTABLE\n\tPt\tT\tVf\tIm\n\t#\ts\tV\tA\n\t0\t1\t{potential}\t2\n"
+    )
+    pf = read_file(_dta(tmp_path, text))
+    t = template_from_file(pf, template_id="t", version=1, tables="CURVE", decimal=".")
+    r = convert_parsed(pf, t, file_id="x")
+    assert r.status is status
+    expected = [(6, "Vf")] if status is Status.NEEDS_REVIEW else []
+    assert [(p.line, p.column) for p in r.problems] == expected
+
+
+COUNTED = (
+    "EXPLAIN\nTAG\tCV\nNOTES\tNOTES\t{notes}\t&Notes\nCURVE\tTABLE\t{rows}\n"
+    "\tPt\tT\tVf\tIm\n\t#\ts\tV\tA\n\t0\t0.5\t0.25\t1.5E-3\n"
+)
+
+
+@pytest.mark.parametrize("digits", [641, 5000])
+def test_a_row_count_too_long_to_read_needs_review(tmp_path: Path, digits: int) -> None:
+    # int() refuses such a text, depending on the Python version and its settings.
+    count = "9" * digits
+    pf = read_file(_dta(tmp_path, COUNTED.format(notes=count, rows=count)))
+    assert pf.blocks[0].declared_rows is None
+    assert pf.warnings == (f"line 3: NOTES count of {digits} digits is not used",)
+    template = template_from_file(pf, template_id="t", version=1)
+    r = convert_parsed(pf, template, file_id="x")
+    assert r.status is Status.NEEDS_REVIEW
+    assert [p.describe() for p in r.problems] == [
+        f"line 4: table CURVE declares a row count of {digits} digits, more rows than any file has"
+    ]
+
+
+def test_a_note_count_too_long_to_read_is_a_warning(tmp_path: Path) -> None:
+    pf = read_file(_dta(tmp_path, COUNTED.format(notes="9" * 5000, rows=1)))
+    r = convert_parsed(pf, template_from_file(pf, template_id="t", version=1), file_id="x")
+    assert r.status is Status.CONVERTED
+    assert r.points[0].values["current_A"] == D("0.0015")
+    assert r.warnings == ("line 3: NOTES count of 5000 digits is not used",)
+
+
+def test_the_longest_count_that_is_read_is_checked(tmp_path: Path) -> None:
+    # 640 digits, zeros in front aside: int() reads these on every version.
+    pf = read_file(_dta(tmp_path, COUNTED.format(notes=0, rows="0" * 5000 + "9" * 640)))
+    assert pf.blocks[0].declared_rows == 10**640 - 1
+    r = convert_parsed(pf, template_from_file(pf, template_id="t", version=1), file_id="x")
+    assert r.status is Status.NEEDS_REVIEW
+    assert "truncated file?" in r.problems[0].reason
+
+
 def test_repeated_table_name_needs_review(tmp_path: Path) -> None:
     src = (FIX / "cv_data.dta").read_text(encoding="utf-8")
     pf = read_file(_dta(tmp_path, src.replace("CURVE2\tTABLE", "CURVE1\tTABLE")))

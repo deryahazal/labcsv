@@ -121,6 +121,116 @@ def test_unparseable_cell_needs_review(tmp_path: Path) -> None:
     assert "line 3, column 'I/mA'" in p.describe()
 
 
+@pytest.mark.parametrize(
+    ("cell", "reason"),
+    [
+        ("1E9999999999999999999", "exponent out of range"),
+        ("-1,5E-9999999999999999999", "exponent out of range"),
+        ("0E9999999999999999999", "exponent out of range"),
+        ("1E400", "outside the range"),  # would be infinite in a float64 column
+        ("1,5E-400", "outside the range"),  # would be zero
+    ],
+)
+@pytest.mark.parametrize("rows", ["0;{};1,5\n1;0,2;3\n", "1;0,2;3\n0;{};1,5\n", "0;{};1,5\n"])
+def test_a_value_out_of_range_needs_review(
+    tmp_path: Path, rows: str, cell: str, reason: str
+) -> None:
+    r = _convert(tmp_path, "t/s;E/V;I/mA\n" + rows.format(cell), _template())
+    assert r.status is Status.NEEDS_REVIEW
+    line = 3 if rows.startswith("1") else 2
+    assert [(p.line, p.column) for p in r.problems] == [(line, "E/V")]
+    assert reason in r.problems[0].reason
+    assert r.points[line - 2].values["potential_V"] is None
+
+
+def _with_unmapped(
+    tmp_path: Path,
+    column: list[str],
+    values: str = "1.234|2.500|3.750",
+    template_decimal: str | None = ".",
+    **kw: Any,
+) -> ConversionResult:
+    """One file whose potentials are ``values`` and whose unmapped column is ``column``."""
+    potentials = values.split("|")
+    rows = [f"{k};{v};{k};{x}" for k, (v, x) in enumerate(zip(potentials, column, strict=True), 1)]
+    t = _template(signature={"decimal": template_decimal, "header": ["t/s", "E/V", "I/mA", "x"]})
+    return _convert(tmp_path, "\n".join(["t/s;E/V;I/mA;x", *rows]) + "\n", t, **kw)
+
+
+@pytest.mark.parametrize(
+    ("column", "line"),
+    [
+        (["0,5", "0,7", "0,9"], 2),
+        (["5", "NaN", "1,5E-3"], 4),
+        (["7", "12,34", "0.5"], 3),  # both marks in one column
+        (["1,234", "0,5", "2"], 3),  # 1,234 is not clear, 0,5 is
+        (["1.234,5", "8", "9"], 2),  # dot for thousands, comma as mark
+        (["8", "1.234.567", "9"], 3),  # dots for thousands
+        (["", "", "1,2"], 4),  # the only entry of the column is a number
+    ],
+)
+def test_other_mark_in_an_unmapped_column_needs_review(
+    tmp_path: Path, column: list[str], line: int
+) -> None:
+    # The potentials 1.234, 2.500 and 3.750 could be 1234, 2500 and 3750.
+    r = _with_unmapped(tmp_path, column)
+    assert r.status is Status.NEEDS_REVIEW
+    assert [(p.line, p.column) for p in r.problems] == [(line, "x")]
+    assert f"{column[line - 2]!r} points to the decimal mark ','" in r.problems[0].reason
+    assert "'1.234'" in r.problems[0].reason
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        ["0.5", "0.7", "0.9"],
+        ["5", "6", "7"],
+        ["", "", ""],
+        ["1,234", "5,678", "9,000"],  # the commas may separate thousands
+        ["1,234.5", "8", "9"],
+        ["1,2", "ok", "bad"],  # text column with one number
+        ["1,2,3", "4,5,6", "7,8,9"],
+        ["24.12.2026", "25.12.2026", "26.12.2026"],
+        ["10:30:00,5", "10:30:01,5", "10:30:02,5"],
+        ["a 0,5", "b 0,7", "c 0,9"],
+    ],
+)
+def test_unmapped_columns_without_clear_evidence_change_nothing(
+    tmp_path: Path, column: list[str]
+) -> None:
+    r = _with_unmapped(tmp_path, column)
+    assert (r.status, r.problems) == (Status.CONVERTED, ())
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        "1.234|0.5|3.750",  # 0.5 has one reading only
+        "1.234|2.500|3.750E0",  # an exponent makes the dot a decimal mark
+        "1|2|3",  # no separator, nothing to misread
+        "||",
+    ],
+)
+def test_converted_values_that_are_not_at_risk(tmp_path: Path, values: str) -> None:
+    r = _with_unmapped(tmp_path, ["0,5", "0,7", "0,9"], values, None, decimal=".")
+    assert (r.status, r.problems) == (Status.CONVERTED, ())
+
+
+def test_other_mark_rule_holds_for_both_marks_and_the_option(tmp_path: Path) -> None:
+    r = _with_unmapped(tmp_path, ["0.5", "0.7", "0.9"], "1,234|2,500|3,750", ",")
+    assert [(p.line, p.column) for p in r.problems] == [(2, "x")]
+    r = _with_unmapped(tmp_path, ["0,5", "0,7", "0,9"], template_decimal=None, decimal=".")
+    assert (r.decimal_origin, r.status) == ("user", Status.NEEDS_REVIEW)
+    assert [(p.line, p.column) for p in r.problems] == [(2, "x")]
+
+
+def test_an_unmapped_column_may_hold_any_exponent(tmp_path: Path) -> None:
+    t = _template(signature={"header": ["t/s", "E/V", "I/mA", "x"]})
+    r = _convert(tmp_path, "t/s;E/V;I/mA;x\n0;0,1;1,5;1E9999999999999999999\n", t)
+    assert r.status is Status.CONVERTED
+    assert r.points[0].aux["x"] == "1E9999999999999999999"
+
+
 def test_issue_line_is_never_dropped_silently(tmp_path: Path) -> None:
     r = _convert(tmp_path, "t/s;E/V;I/mA\n0;0,1;1\n1;0,2\n2;0,3;3\n", _template())
     assert r.status is Status.NEEDS_REVIEW

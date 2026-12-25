@@ -16,6 +16,8 @@ Rules kept here, in one place:
 
 - source order is never changed (``seq`` follows the file);
 - an empty cell stays missing (``None``); it is not zero and not a problem;
+- a cell whose stripped text is exactly a missing-value code declared in the
+  template is missing too, and is counted by code and field;
 - a non-empty cell that is not a number under the chosen decimal mark is a
   problem; nothing is guessed;
 - unmapped columns are kept as raw source text in ``aux``.
@@ -24,6 +26,7 @@ Rules kept here, in one place:
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -32,17 +35,26 @@ from pathlib import Path
 from typing import Any
 
 from labcsv.lines import LineKind
-from labcsv.numbers import DecimalMark, NumberParseError, parse_number
+from labcsv.numbers import (
+    OTHER_MARK,
+    DecimalMark,
+    NumberParseError,
+    is_number,
+    may_be_reading,
+    parse_number,
+)
 from labcsv.readers.base import Block, MetaValue, ParsedFile
+from labcsv.sniff import is_missing_token, mostly_numbers, shows_mark
 from labcsv.template import (
     PROFILES,
     Drift,
     Template,
     compare_signature,
+    leave_out_codes,
     select_blocks,
     signature_of,
 )
-from labcsv.units import InexactConversion, factor, split_reference, to_si
+from labcsv.units import InexactConversion, ValueOutOfRange, factor, split_reference, to_si
 
 
 class Status(str, Enum):
@@ -107,7 +119,7 @@ class Point:
     seq: int  # 0-based order inside the block, as in the source
     source_line: int  # 1-based
     block_id: str
-    values: Mapping[str, Decimal | None]  # target field -> SI value, None if empty
+    values: Mapping[str, Decimal | None]  # target field -> SI value, None if missing
     aux: Mapping[str, str]  # unmapped column -> raw source text
 
 
@@ -127,8 +139,14 @@ class ConversionResult:
     drift: tuple[Drift, ...] = ()
     problems: tuple[Problem, ...] = ()
     warnings: tuple[str, ...] = ()
-    missing_cells: int = 0
+    missing_cells: int = 0  # empty source cells in mapped columns
     flagged_points: int = 0  # points the instrument marked (e.g. Gamry "Over")
+    # declared missing-value code -> target field -> cells; codes without a
+    # match have an empty mapping
+    missing_codes: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    # What the file itself says about its decimal mark, declared codes left out
+    decimal_detected: DecimalMark | None = None
+    ambiguities: tuple[str, ...] = ()
 
     def measurement_id(self, block_id: str) -> str:
         return f"{self.file_id}:{block_id}"
@@ -241,6 +259,8 @@ def _convert_block(
     reports: tuple[FieldReport, ...],
     mark: DecimalMark | None,
     problems: list[Problem],
+    codes: Counter[tuple[str, str]],
+    declared: frozenset[str],
 ) -> tuple[list[Point], tuple[str, ...], int]:
     mapped = {r.source for r in reports}
     aux_columns = tuple(c for c in block.columns if c not in mapped)
@@ -252,15 +272,20 @@ def _convert_block(
         values: dict[str, Decimal | None] = {}
         for report in reports:
             text = row.cells[indexes[report.target]]
-            if not text.strip():
+            stripped = text.strip()
+            if not stripped:
                 values[report.target] = None
                 missing += 1
+                continue
+            if stripped in declared:  # exact text: "-999" is not "-999.0"
+                values[report.target] = None
+                codes[stripped, report.target] += 1
                 continue
             if mark is None and ("." in text or "," in text):
                 # Without a decided mark each cell would pick its own reading.
                 problems.append(
                     Problem(
-                        f"{text.strip()!r}: decimal mark not decided (use --decimal)",
+                        f"{stripped!r}: decimal mark not decided (use --decimal)",
                         line=row.line,
                         column=report.source,
                     )
@@ -270,7 +295,7 @@ def _convert_block(
             try:
                 number = parse_number(text, mark)
                 values[report.target] = to_si(number, report.quantity, report.unit)
-            except (NumberParseError, InexactConversion) as exc:
+            except (NumberParseError, InexactConversion, ValueOutOfRange) as exc:
                 problems.append(Problem(str(exc), line=row.line, column=report.source))
                 values[report.target] = None
         aux = {c: row.cells[i] for c, i in aux_indexes.items()}
@@ -287,6 +312,9 @@ def convert_parsed(
 ) -> ConversionResult:
     """Apply a template to one parsed file. Never raises for bad data."""
     user_values = user_values or {}
+    if template.missing_values:
+        sources = [f.source for f in template.fields]
+        pf = leave_out_codes(pf, template.missing_values, sources, template.signature.tables)
     mark, mark_origin = _choose_decimal(pf, template, decimal)
 
     def result(status: Status, **extra: Any) -> ConversionResult:
@@ -298,6 +326,8 @@ def convert_parsed(
             template_version=template.version,
             decimal=mark,
             decimal_origin=mark_origin,
+            decimal_detected=pf.decimal,
+            ambiguities=pf.ambiguities,
             **extra,
         )
 
@@ -370,12 +400,24 @@ def convert_parsed(
     points: list[Point] = []
     aux_columns: tuple[str, ...] = ()
     missing = 0
+    codes: Counter[tuple[str, str]] = Counter()  # (code, target field) -> cells
+    declared = frozenset(template.missing_values)
     flagged = 0
     for block in selected:
-        block_points, aux_columns, block_missing = _convert_block(block, reports, mark, problems)
+        block_points, aux_columns, block_missing = _convert_block(
+            block, reports, mark, problems, codes, declared
+        )
         points += block_points
         missing += block_missing
         flagged += _check_flags(pf.reader, block, problems)
+
+    missing_codes = {
+        code: {r.target: codes[code, r.target] for r in reports if codes[code, r.target]}
+        for code in template.missing_values
+    }
+    warnings += _numeric_code_warnings(missing_codes, reports)
+    if mark is not None:
+        problems += _against_mark(pf, selected, reports, mark, declared)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)
@@ -392,9 +434,102 @@ def convert_parsed(
         conflicts=conflicts,
         problems=tuple(problems),
         missing_cells=missing,
+        missing_codes=missing_codes,
         flagged_points=flagged,
         warnings=tuple(warnings),
     )
+
+
+def _numeric_code_warnings(
+    missing_codes: Mapping[str, Mapping[str, int]], reports: tuple[FieldReport, ...]
+) -> list[str]:
+    """A code such as ``-999`` could also be a reading: say where it was used."""
+    source = {r.target: r.source for r in reports}
+    return [
+        f"missing-value code {code!r} could also be a reading; taken as missing in "
+        f"{n} cell(s) of column {source[target]!r}"
+        for code, found in missing_codes.items()
+        if may_be_reading(code)
+        for target, n in found.items()
+    ]
+
+
+def _against_mark(
+    pf: ParsedFile,
+    selected: tuple[Block, ...],
+    reports: tuple[FieldReport, ...],
+    mark: DecimalMark,
+    declared: frozenset[str],
+) -> list[Problem]:
+    """A problem if the converted values may be read with the wrong decimal mark.
+
+    ``1.234`` read with the mark ``.`` could be 1234. When no converted value
+    shows the mark clearly, a cell of the file that is written with the other
+    mark must not be passed over in silence: a missing-value code (``-999,0``)
+    or a number in a column that is not converted (``0,5``).
+    """
+    mapped = [(b, b.column_index(r.source), r.source) for b in selected for r in reports]
+    example: str | None = None  # a converted value that could be read in two ways
+    found: tuple[str, int, str] | None = None  # text, line and column against the mark
+    for block, i, name in mapped:
+        for row in block.rows:
+            text = row.cells[i].strip()
+            if text in declared:
+                if found is None and _speaks_against(text, mark):
+                    found = (text, row.line, name)
+            elif mark in text and is_number(text, mark):
+                if shows_mark(text):
+                    return []
+                example = example or text
+    if example is None:  # no separator in any converted value: nothing to misread
+        return []
+    if found is None or pf.decimal == mark:
+        found = _other_mark_elsewhere(pf, {(id(b), i) for b, i, _ in mapped}, mark)
+    if found is None:
+        return []
+    text, line, column = found
+    reason = (
+        f"{text!r} points to the decimal mark {OTHER_MARK[mark]!r}, but the converted values are "
+        f"read with {mark!r} and none of them shows that mark clearly (e.g. {example!r})"
+    )
+    return [Problem(reason, line=line, column=column)]
+
+
+def _speaks_against(text: str, mark: DecimalMark) -> bool:
+    """The text can be a number under the other mark but is none under ``mark``."""
+    return (
+        ("." in text or "," in text)
+        and may_be_reading(text, OTHER_MARK[mark])
+        and not is_number(text, mark)
+    )
+
+
+def _other_mark_elsewhere(
+    pf: ParsedFile, mapped: set[tuple[int, int]], mark: DecimalMark
+) -> tuple[str, int, str] | None:
+    """The first cell that clearly uses the other mark in a column not converted.
+
+    Only numeric columns count, in every table of the file. ``0,5`` is clear
+    against ``.``; ``1,234`` is not, because its comma may separate thousands.
+    """
+    for block in pf.blocks:
+        for i, name in enumerate(block.columns):
+            if (id(block), i) in mapped:
+                continue
+            column = [(t, r.line) for r in block.rows if (t := r.cells[i].strip())]
+            numbers = [(t, line) for t, line in column if may_be_reading(t)]
+            clear = (
+                (t, line, name)
+                for t, line in numbers
+                if _speaks_against(t, mark) and (shows_mark(t) or not may_be_reading(t, mark))
+            )
+            first = next(clear, None)
+            if first is None:
+                continue
+            missing = sum(is_missing_token(t) for t, _ in column)
+            if mostly_numbers(len(numbers), missing, len(column)):
+                return first
+    return None
 
 
 # Columns in which an instrument marks the condition of each point, by reader.

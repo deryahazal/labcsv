@@ -142,8 +142,9 @@ class Result:
         """One dict per point, keyed by the standard columns.
 
         Values are exact: SI values are ``Decimal`` (``None`` for an empty
-        cell), ``source_line`` and ``seq`` are ``int``, ``aux__`` columns keep
-        the raw source text. Raises ``NotConvertedError`` unless the file was
+        cell or a missing-value code declared in the template),
+        ``source_line`` and ``seq`` are ``int``, ``aux__`` columns keep the raw
+        source text. Raises ``NotConvertedError`` unless the file was
         converted, or it needs review and ``allow_review`` is true.
         """
         self._require(allow_review)
@@ -167,7 +168,7 @@ class Result:
     def to_pandas(self, *, allow_review: bool = False) -> Any:
         """The points as a ``pandas.DataFrame`` (needs pandas).
 
-        SI columns become ``float64`` (an empty cell becomes ``NaN``), so they
+        SI columns become ``float64`` (a missing value becomes ``NaN``), so they
         lose the exactness of ``rows()``. ``source_line`` and ``seq`` are
         integers, every other column is text. ``DataFrame.attrs["labcsv"]``
         records the source, its SHA-256, the status and the template.

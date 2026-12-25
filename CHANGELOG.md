@@ -23,6 +23,14 @@ prepared for that release.
 - `examples/quickstart.ipynb`: the Python interface on the demo files and a
   Gamry voltammogram, including an incomplete file and template drift. A test
   runs it and checks that its saved outputs are current.
+- Missing-value codes: a template can list exact cell texts such as `NaN` or
+  `-999` under the optional key `missing_values` (`make-template --missing CODE`).
+  A matched cell in a mapped column is empty in the output, never `0`. The
+  provenance record counts it under the new key `missing_codes`, by code and
+  field; `missing_cells` still counts only empty source cells. Codes do not
+  take part in decimal mark detection. Zero is not accepted as a code, and each
+  use of a code that could be a reading gives a warning. Templates without the key
+  work as before; version 0.1.2 and older reject templates that have it.
 
 ### Changed
 - Package metadata: classifiers, project links (documentation, changelog,
@@ -31,6 +39,26 @@ prepared for that release.
 - CI builds the package and checks its metadata with `twine check --strict`.
 - CI measures branch coverage and requires at least 90 %. Dependabot keeps the
   GitHub Actions current; an optional pre-commit configuration runs ruff.
+- Reading large files is faster. Format detection recognises a number with one
+  pattern match instead of building its value, and splits unquoted lines
+  directly. Every row is still examined, and the detected format, the
+  ambiguities and the results are the same as before.
+- A value at or beyond the limits of a float64 column (for example `1E400`, which
+  would become infinity) now makes the file `needs_review`; it used to be written as it was.
+- A file is `needs_review` when its converted values could be wrong by a factor
+  of 1000: every value with a separator is like `1.234`, and a numeric column
+  that is not converted clearly uses the other decimal mark (`0,5`). It used to
+  be converted with the mark of the template or `--decimal`.
+- `labcsv convert` shows how many warnings a converted file has, and a last line
+  says where to read them. Exit codes and `summary.csv` are unchanged.
+
+### Fixed
+- A cell with an extreme exponent such as `1E9999999999999999999` is a problem
+  with its line and column (`needs_review`). It used to stop the whole file with
+  the state `error`, and `labcsv.convert` raised an exception.
+- Gamry files: a count too long to read (more than 640 digits) no longer gives
+  the state `error`. A declared row count of that length is a problem
+  (`needs_review`), a note count a warning.
 
 ## [0.1.2] - 2026-12-01
 

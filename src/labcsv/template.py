@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from labcsv.numbers import DecimalMark
 from labcsv.readers.base import Block, ParsedFile
+from labcsv.sniff import DECIMAL_AMBIGUITY, decide_decimal, numeric_cells
 from labcsv.units import UNITS, is_known, normalize_unit, split_reference, unit_from_header
 
 TEMPLATE_FORMAT_VERSION = 1
@@ -44,8 +45,14 @@ _TOP_KEYS = {
     "fields",
     "conditions",
     "per_file_required",
+    "missing_values",
 }
+_OPTIONAL_KEYS = {"conditions", "per_file_required", "data_start", "missing_values"}
 _SIGNATURE_KEYS = {"delimiter", "decimal", "header", "unit_row", "blocks", "tables"}
+# "0", "0.0", "-0,00", "0E+0": zero under any decimal mark.
+_ZERO = re.compile(
+    r"[+\-\u2212]?(?:0+(?:[.,]0*)?|[.,]0+)(?:[eE][+\-\u2212]?[0-9]+)?",
+)
 _TABLE_NAME = re.compile(r"[A-Za-z][A-Za-z_]*")
 
 
@@ -103,6 +110,8 @@ class Template:
     conditions: Mapping[str, Condition]
     per_file_required: tuple[str, ...]
     data_start: str = "after_header"
+    # Exact cell texts that stand for "no value" in the mapped columns.
+    missing_values: tuple[str, ...] = ()
 
     @property
     def filename(self) -> str:
@@ -142,7 +151,7 @@ def template_from_dict(data: Any, source: str = "template") -> Template:
     if not isinstance(data, dict):
         raise TemplateError(["top level must be a JSON object"], source)
     _check_keys(data, _TOP_KEYS, "template", p)
-    for key in sorted(_TOP_KEYS - {"conditions", "per_file_required", "data_start"} - set(data)):
+    for key in sorted(_TOP_KEYS - _OPTIONAL_KEYS - set(data)):
         p.append(f"missing key {key!r}")
     if p:
         raise TemplateError(p, source)
@@ -177,6 +186,7 @@ def template_from_dict(data: Any, source: str = "template") -> Template:
             f"conditions.{name}: also in per_file_required; a template value "
             "cannot stand in for a value each file must supply"
         )
+    missing_values = _parse_missing_values(data.get("missing_values", []), p)
 
     if p or signature is None:
         raise TemplateError(p or ["invalid signature"], source)
@@ -188,6 +198,7 @@ def template_from_dict(data: Any, source: str = "template") -> Template:
         fields=fields,
         conditions=conditions,
         per_file_required=tuple(per_file),
+        missing_values=missing_values,
     )
 
 
@@ -324,6 +335,28 @@ def _parse_conditions(conditions: Any, p: list[str]) -> dict[str, Condition]:
     return out
 
 
+def _parse_missing_values(codes: Any, p: list[str]) -> tuple[str, ...]:
+    """Codes are compared with the stripped cell text, so each must be such a text.
+
+    Zero is refused: it is an ordinary reading (the first time point, no
+    current), so as a code it would remove real values from every file.
+    """
+    if not (isinstance(codes, list) and all(isinstance(c, str) for c in codes)):
+        p.append("missing_values must be a list of strings")
+        return ()
+    for code in dict.fromkeys(codes):
+        where = f"missing_values: code {code!r}"
+        if not code.strip():
+            p.append(f"{where} is empty; an empty cell is always missing")
+        elif code != code.strip():
+            p.append(f"{where} has surrounding whitespace; cells are compared without it")
+        elif _ZERO.fullmatch(code):
+            p.append(f"{where} is zero, which is an ordinary reading")
+        if codes.count(code) > 1:
+            p.append(f"{where} is listed more than once")
+    return tuple(codes)
+
+
 def _condition_to_dict(c: Condition) -> dict[str, str]:
     data = {"value": c.value, "origin": c.origin}
     if c.from_file is not None:
@@ -357,7 +390,7 @@ def template_to_dict(t: Template) -> dict[str, Any]:
     }
     if t.signature.tables is not None:
         signature["tables"] = t.signature.tables
-    return {
+    data: dict[str, Any] = {
         "labcsv_template": TEMPLATE_FORMAT_VERSION,
         "id": t.id,
         "version": t.version,
@@ -368,6 +401,9 @@ def template_to_dict(t: Template) -> dict[str, Any]:
         "conditions": {k: _condition_to_dict(c) for k, c in t.conditions.items()},
         "per_file_required": list(t.per_file_required),
     }
+    if t.missing_values:  # older versions reject the key, so it is written only when used
+        data["missing_values"] = list(t.missing_values)
+    return data
 
 
 def save_template(t: Template, folder: Path) -> Path:
@@ -388,6 +424,42 @@ def select_blocks(pf: ParsedFile, tables: str | None) -> tuple[Block, ...]:
         return pf.blocks
     pattern = re.compile(re.escape(tables) + r"\d*")
     return tuple(b for b in pf.blocks if pattern.fullmatch(b.id))
+
+
+def leave_out_codes(
+    pf: ParsedFile, codes: Collection[str], columns: Collection[str], tables: str | None
+) -> ParsedFile:
+    """Decide the decimal mark again without the declared missing-value codes.
+
+    A reader does not know the codes and counts ``-999,0`` as a number. A code
+    says nothing about how the file writes its values, so it must neither
+    decide nor contradict the mark. Codes count only in ``columns`` of the
+    selected tables. A file without any of them is returned as it is.
+    """
+    known = frozenset(codes)
+    mapped = {  # by identity: two tables may have the same name
+        id(b): [i for i, name in enumerate(b.columns) if name in columns]
+        for b in select_blocks(pf, tables)
+    }
+
+    def is_code(cells: Sequence[str], i: int) -> bool:
+        return i < len(cells) and cells[i].strip() in known
+
+    if not any(
+        is_code(r.cells, i) for b in pf.blocks for i in mapped.get(id(b), ()) for r in b.rows
+    ):
+        return pf
+    numbers: list[str] = []
+    for block in pf.blocks:
+        rows = [list(r.cells) for r in block.rows]
+        for i in mapped.get(id(block), ()):
+            for row in rows:
+                if is_code(row, i):
+                    row[i] = ""
+        numbers += numeric_cells(rows)
+    decimal, undecided = decide_decimal(numbers)
+    others = [a for a in pf.ambiguities if not a.startswith(DECIMAL_AMBIGUITY)]
+    return replace(pf, decimal=decimal, ambiguities=(*others, *undecided))
 
 
 def signature_of(pf: ParsedFile, tables: str | None = None) -> Signature | None:
@@ -491,6 +563,7 @@ def template_from_file(
     tables: str | None = None,
     decimal: DecimalMark | None = None,
     pins: Sequence[str] = (),
+    missing_values: Sequence[str] = (),
     profile: str = "electrochemistry",
 ) -> Template:
     """Build a template from a first file and the user's column choices.
@@ -503,6 +576,9 @@ def template_from_file(
     Metadata keys in ``pins`` (plus the Gamry setup keys in ``GAMRY_PINNED``
     for Gamry files) become conditions with ``from_file``: their value in this
     file is stored, and a later file with a different value needs review.
+
+    ``missing_values`` are the texts that stand for "no value" in the mapped
+    columns; they are left out when the decimal mark is decided.
     """
     blocks = select_blocks(pf, tables)
     if not blocks:
@@ -566,6 +642,7 @@ def template_from_file(
         for name, key in pinned.items()
     }
 
+    pf = leave_out_codes(pf, missing_values, mapping.values(), tables)
     data: dict[str, Any] = {
         "labcsv_template": TEMPLATE_FORMAT_VERSION,
         "id": template_id,
@@ -582,5 +659,9 @@ def template_from_file(
         "fields": fields,
         "conditions": conditions,
         "per_file_required": [],
+        # A single string would otherwise become one code per character.
+        "missing_values": missing_values
+        if isinstance(missing_values, str)
+        else list(missing_values),
     }
     return template_from_dict(data, f"{template_id}.v{version}.json")

@@ -70,6 +70,7 @@ class FileOutcome:
     problems: tuple[str, ...]
     output: Path | None  # relative to the output folder
     provenance: Path | None  # relative to the output folder; None if it could not be written
+    warnings: int = 0  # how many; the texts are in the provenance record
 
 
 @dataclass(frozen=True)
@@ -264,6 +265,7 @@ def _convert_one(
             problems,
             output_rel,
             json_rel,
+            len(result.warnings),
         )
     except Exception as exc:  # one file must never stop the batch
         message = f"{type(exc).__name__}: {exc}"

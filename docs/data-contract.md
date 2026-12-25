@@ -23,9 +23,12 @@ and `\n` line endings.
 Values are written exactly as computed (`Decimal`), e.g. `0.500` or
 `-2.34197E-8`; any CSV reader parses both forms. An empty source cell is
 written as an empty field and counted in the provenance record
-(`missing_cells`); it is never turned into `0`. Declared missing-value codes
-(e.g. `NaN`, `-999`) are not supported in v0.1: such a cell is not a number
-and makes the file `needs_review`.
+(`missing_cells`); it is never turned into `0`. A cell that holds a
+missing-value code declared in the template (`missing_values`, e.g. `NaN` or
+`-999`; see [template-format.md](template-format.md)) is also written as an
+empty field and counted separately (`missing_codes`). A code the template does
+not declare gets no special treatment: `NaN` is not a number and makes the file
+`needs_review`, and `-999` is read as a number.
 
 Auxiliary (`aux__`) columns keep the **raw source text**, including the source
 decimal mark and unit.
@@ -35,9 +38,13 @@ decimal mark and unit.
 | State | Meaning | Output CSV written? |
 |---|---|---|
 | `converted` | No problem of any kind | yes |
-| `needs_review` | Template drift, issue line, unparseable or ambiguous cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
+| `needs_review` | Template drift, issue line, unparseable, ambiguous or out-of-range cell, decimal mark decided by nobody, fewer rows than declared, repeated table name, point flagged by the instrument (Gamry `Over`), missing per-file value, conflicting metadata (including one key repeated with different values) | no |
 | `unsupported` | No table, or no table selected by the template | no |
 | `error` | Unexpected exception (a bug: please open an issue) | no |
+
+A warning does not change the state. `labcsv convert` shows the number of
+warnings of each converted file (`(204 points, 1 warning)`); their text is under
+`warnings` in the provenance record.
 
 A provenance record and a summary row are written for every state. One file's
 problem never stops the others.
@@ -98,6 +105,19 @@ when complete.
 - `lines` adds up: `total = header + meta + blank + data + issue`, where
   `total` is the number of lines in the decoded source text, counted apart
   from the classification.
+- `missing_cells` counts the mapped cells that are empty in the source (nothing
+  but whitespace), and only those.
+- `missing_codes` counts the mapped cells that held a declared missing-value
+  code, by code and target field, e.g.
+  `{"NaN": {"current_A": 2}, "-999": {}}`: two cells with `NaN` in the column
+  of `current_A`, none with `-999`. The key is present only if the template
+  declares `missing_values`; it is `{}` if the template does not fit the file,
+  since no cell was read. In a `converted` file, the empty fields in the SI
+  columns of the mapped fields number exactly `missing_cells` plus all counts in
+  `missing_codes`. `source_line` leads from each of them to the source text.
+- With declared codes, `decimal_detected` and `ambiguities` describe the file
+  with the matched cells left out. `labcsv inspect` uses no template and shows
+  the file with every cell counted.
 - `output` is `null` unless the file was `converted`.
 - `--redact` masks metadata whose key contains SERIAL, OPERATOR, USER, AUTHOR,
   OWNER, PSTAT, COMPUTER or HOST, and any value that looks like an absolute
@@ -128,6 +148,24 @@ the template, else the file; its origin is recorded. If none of them decides
 it, the file's ambiguity and every mapped cell containing `.` or `,` are
 problems: cells are never read each with its own mark.
 
+A decided mark can still be wrong for a file: `1.234` read with `.` could be
+1234. The file is `needs_review` when both of these hold, and the problem names
+the line and column of the contrary cell:
+
+- no converted value shows the mark clearly. Those with a separator could all
+  have it for thousands (`1.234`, `2.500`). One value such as `0.5` or `1.234E0`
+  is enough to settle it, and values without any separator are not at risk;
+- another cell points to the other mark. In a column that is not converted, or
+  in a table the template does not select, this is a number that cannot be read
+  with the mark in use (`0,5`, `1.234,5` or `1.234.567` against `.`), and the
+  column must be numeric: at least half of its filled cells are numbers or
+  missing-value tokens. `1,234` does not count there, since its comma may
+  separate thousands. In a converted column it is a declared missing-value code
+  written with the other mark (`-999,0`, also `9,999`).
+
+A column of pairs such as `1,2` cannot be told from numbers and counts as one.
+Text columns, dates and the metadata above the table are not examined.
+
 ## Format detection (generic reader)
 
 | Setting | Rule | When undecided |
@@ -137,7 +175,7 @@ problems: cells are never read each with its own mark.
 | Delimiter | `,` `;` or tab, CSV quoting; the candidate with the most numeric rows of equal width wins, then the higher share of numeric cells | tie → ambiguity |
 | Data start | first numeric row with the table width; missing-value tokens (`NaN`, `-`, `n/a`, `inf`) count with the numbers. Labelled rows such as `Potential window,-0.5,0.5` followed by a text header are metadata (one warning per row), but only when no header sits above them and the rows under that header are not labelled themselves | no table → `unsupported` |
 | Header / unit row | the text row above the data; if it looks like units (also `mV vs. Ag/AgCl`, `mA/cm2`; a reference only after a potential unit) and another text row of the same width is above it, that one is the header | no header → columns `column_1…`, warning |
-| Decimal mark | the only mark under which every number cell of the numeric columns parses (text such as `NaN` is ignored); at least one value must be unambiguous. Gamry files: columns are compared within each table | ambiguity |
+| Decimal mark | the only mark under which every number cell of the numeric columns parses (text such as `NaN` and cells with a missing-value code declared in the template are ignored); at least one value must be unambiguous. Gamry files: columns are compared within each table | ambiguity |
 
 Line accounting for the generic reader: lines above the header are `meta` or
 `blank`; header and unit rows are `header`; from the first data row on, a line
@@ -151,5 +189,14 @@ is kept. Lines are never dropped.
 - Negative sign: `-` (U+002D) and `−` (U+2212).
 - Scientific notation is accepted with either decimal mark (`1,5E-004`).
 - Thousands separators are never removed without an explicit decision.
+- An exponent of more than six digits, leading zeros aside, is out of range,
+  also after a zero (`0E9999999`). For format detection such a cell still counts
+  as a number, so its row stays a data row and the problem names the cell.
+- The SI value must be zero or have a size of at least `1E-307` and below
+  `1E+308`; otherwise the file is `needs_review`. The columns are read as
+  float64, which turns values above about `1.8E+308` into infinity, loses digits
+  below about `2.2E-308` and ends in zero. The limits are round numbers just
+  inside that range, so a few values that float64 could still hold are refused
+  too. Neither limit depends on the platform.
 - A value whose meaning depends on the decimal mark (`1,234`) needs a
   profile, template or user decision; otherwise the file is `needs_review`.

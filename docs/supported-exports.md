@@ -25,7 +25,9 @@ points), **beta** (documented format and public samples only), **planned**.
   with LF, CRLF or CR line endings.
 - A table name that occurs twice, or a parameter repeated with a different
   value, is an issue line (`needs_review`). A row or note count that is not
-  a plain number is a warning and is not used.
+  a plain number is a warning and is not used. A count of more than 640 digits
+  is not read either: a warning for notes, `needs_review` for rows, since no
+  file has that many.
 - If the tables of a file have different columns (`OCVCURVE` and `CURVE`),
   `make-template` asks for `--tables`.
 - The Gamry templates pin `TAG` (experiment type) and, where present,

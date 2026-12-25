@@ -179,7 +179,7 @@ def build_record(
             "has_bom": pf.has_bom,
             "line_ending": pf.line_ending,
             "delimiter": pf.delimiter,
-            "decimal_detected": pf.decimal,
+            "decimal_detected": result.decimal_detected,
         },
         "output": None
         if output_relative is None
@@ -220,13 +220,19 @@ def build_record(
         ],
         "points": len(result.points),
         "missing_cells": result.missing_cells,
+        # Only for templates that declare codes: other records stay as they were.
+        **(
+            {"missing_codes": {c: dict(n) for c, n in result.missing_codes.items()}}
+            if template.missing_values
+            else {}
+        ),
         "flagged_points": result.flagged_points,
         "drift": [{"key": d.key, "expected": d.expected, "found": d.found} for d in result.drift],
         "problems": [
             {"line": p.line, "column": p.column, "reason": text(p.reason)} for p in result.problems
         ],
         "warnings": [text(w) for w in result.warnings],
-        "ambiguities": [text(a) for a in pf.ambiguities],
+        "ambiguities": [text(a) for a in result.ambiguities],
         "created_utc": created_utc or utc_now(),
     }
     return record

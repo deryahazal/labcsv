@@ -45,6 +45,9 @@ from labcsv.sniff import (
 
 # ASCII digits only: str.isdigit() also accepts superscript two, which int() rejects.
 _COUNT = re.compile(r"[0-9]+")
+# int() may refuse a longer text, depending on the Python version and settings;
+# 640 digits is the lowest limit Python can be set to.
+_MAX_COUNT_DIGITS = 640
 
 SIGNATURE_LINE = "EXPLAIN"
 _TAB = "\t"
@@ -65,7 +68,15 @@ class _Table:
 
 def _count(text: str) -> int | None:
     text = text.strip()
-    return int(text) if _COUNT.fullmatch(text) else None
+    digits = text.lstrip("0") or "0"
+    if _COUNT.fullmatch(text) is None or len(digits) > _MAX_COUNT_DIGITS:
+        return None
+    return int(digits)
+
+
+def _too_long(text: str) -> bool:
+    """A count of digits only that ``_count`` does not read."""
+    return _COUNT.fullmatch(text) is not None and _count(text) is None
 
 
 def _table_start(fields: list[str]) -> tuple[str, int | None, str] | None:
@@ -145,6 +156,9 @@ class GamryDtaReader:
                 continue
 
             if table is not None and raw.startswith(_TAB):
+                if table.phase == "data":
+                    _add_data(table, number, raw, fields[1:], source)
+                    continue
                 cells = tuple(c.strip() for c in fields[1:])
                 if table.phase == "header":
                     table.columns, table.header_line, table.phase = cells, number, "units"
@@ -159,10 +173,8 @@ class GamryDtaReader:
                     table.unit_line, table.phase = number, "data"
                     table.line_indexes.append(len(source))
                     add(number, raw, LineKind.HEADER, table.name)
-                elif table.phase == "units":
-                    table.phase = "data"  # numeric or wrong width: there is no unit row
-                    _add_data(table, number, raw, fields[1:], source)
                 else:
+                    table.phase = "data"  # numeric or wrong width: there is no unit row
                     _add_data(table, number, raw, fields[1:], source)
                 continue
 
@@ -174,7 +186,8 @@ class GamryDtaReader:
             start = _table_start(fields)
             if start is not None:
                 name, declared, declared_text = start
-                if declared_text and declared is None:
+                too_long = _too_long(declared_text)
+                if declared_text and declared is None and not too_long:
                     warnings.append(
                         f"line {number}: table {name} row count {declared_text!r} "
                         "is not a number; the row count is not checked"
@@ -185,6 +198,13 @@ class GamryDtaReader:
                 if first != number:
                     # Two tables with one name would share one measurement id.
                     reason = f"table name {name!r} repeats (first at line {first})"
+                    add(number, raw, LineKind.ISSUE, name, reason)
+                elif too_long:
+                    # Whatever the number is, no file has that many rows.
+                    reason = (
+                        f"table {name} declares a row count of {len(declared_text)} digits, "
+                        "more rows than any file has"
+                    )
                     add(number, raw, LineKind.ISSUE, name, reason)
                 else:
                     add(number, raw, LineKind.HEADER, name)
@@ -201,7 +221,11 @@ class GamryDtaReader:
                     value = ""
                 if len(fields) >= 3 and fields[1].strip() == "NOTES":
                     count = _count(value)
-                    if count is None:
+                    if _too_long(value):
+                        warnings.append(
+                            f"line {number}: NOTES count of {len(value)} digits is not used"
+                        )
+                    elif count is None:
                         warnings.append(f"line {number}: NOTES count {value!r} is not a number")
                     else:
                         notes_left = count

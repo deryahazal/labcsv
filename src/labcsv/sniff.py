@@ -17,7 +17,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from labcsv.numbers import AmbiguousNumber, DecimalMark, NumberParseError, parse_number
+from labcsv.numbers import (
+    DECIMAL_MARKS,
+    OTHER_MARK,
+    DecimalMark,
+    NumberOutOfRange,
+    NumberParseError,
+    all_numbers,
+    is_number,
+    parse_number,
+)
 
 DELIMITERS: tuple[str, ...] = (",", ";", "\t")
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
@@ -125,8 +134,16 @@ def split_lines(text: str) -> tuple[list[str], str]:
 # --------------------------------------------------------------------------- rows and cells
 
 
+# Without these characters the CSV rules are a plain split at the delimiter.
+# Long lines go to the csv module too, because it limits the field size.
+_NEEDS_CSV = re.compile(r'["\r\n\x00]')
+_PLAIN_LINE = 10_000
+
+
 def split_row_checked(line: str, delimiter: str) -> tuple[tuple[str, ...] | None, str | None]:
     """Split one line with CSV quoting rules; ``(None, reason)`` if it cannot be split."""
+    if len(line) <= _PLAIN_LINE and line and _NEEDS_CSV.search(line) is None:
+        return tuple(line.split(delimiter)), None
     try:
         rows = list(csv.reader([line], delimiter=delimiter, quotechar='"', strict=True))
     except csv.Error as exc:
@@ -146,13 +163,7 @@ def split_row(line: str, delimiter: str) -> tuple[str, ...] | None:
 
 def is_numeric_cell(cell: str) -> bool:
     """True if the cell is a number under at least one decimal-mark reading."""
-    try:
-        parse_number(cell)
-    except AmbiguousNumber:
-        return True
-    except NumberParseError:
-        return False
-    return True
+    return is_number(cell)
 
 
 def is_missing_token(cell: str) -> bool:
@@ -168,13 +179,17 @@ def _numeric_share(row: Sequence[str]) -> tuple[int, int, int]:
     return sum(numeric), missing, len(nonempty)
 
 
+def mostly_numbers(numbers: int, missing: int, filled: int) -> bool:
+    """The rule for a numeric row or column: a number, and at most half text."""
+    return numbers > 0 and 2 * (numbers + missing) >= filled
+
+
 def is_numeric_row(row: Sequence[str]) -> bool:
     """At least one numeric cell, and at least half of the non-empty cells numeric.
 
     Missing-value tokens such as ``NaN`` count with the numbers here.
     """
-    numeric, missing, nonempty = _numeric_share(row)
-    return numeric > 0 and 2 * (numeric + missing) >= nonempty
+    return mostly_numbers(*_numeric_share(row))
 
 
 _HAS_LETTER = re.compile(r"[^\W\d_]")
@@ -373,17 +388,12 @@ def detect_layout(lines: Sequence[str], delimiter: str, n_fields: int) -> Layout
 # --------------------------------------------------------------------------- decimal mark
 
 
-def _parses(cell: str, mark: DecimalMark) -> bool:
-    try:
-        parse_number(cell, mark)
-    except NumberParseError:
-        return False
-    return True
-
-
-def _unambiguous(cell: str) -> bool:
+def shows_mark(cell: str) -> bool:
+    """The cell is a number that can be read in one way only, so its mark is clear."""
     try:
         parse_number(cell)
+    except NumberOutOfRange:
+        return True  # the mark is clear even if the value is not usable
     except NumberParseError:
         return False
     return True
@@ -402,6 +412,9 @@ def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
     cells: list[str] = []
     for col in range(width):
         column = [r[col] for r in rows if col < len(r) and r[col].strip()]
+        if all_numbers(column):  # the usual case
+            cells.extend(column)
+            continue
         numbers: list[str] = []
         missing = 0
         for c in column:
@@ -409,7 +422,7 @@ def numeric_cells(rows: Sequence[Sequence[str]]) -> list[str]:
                 numbers.append(c)
             elif is_missing_token(c):
                 missing += 1
-        if numbers and 2 * (len(numbers) + missing) >= len(column):
+        if mostly_numbers(len(numbers), missing, len(column)):
             cells.extend(numbers)
     return cells
 
@@ -423,6 +436,10 @@ def detect_decimal(rows: Sequence[Sequence[str]]) -> tuple[DecimalMark | None, l
     return decide_decimal(numeric_cells(rows))
 
 
+# Every ambiguity about the decimal mark starts like this.
+DECIMAL_AMBIGUITY = "decimal mark: "
+
+
 def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]:
     """Decide the decimal mark from number cells, e.g. those of several tables.
 
@@ -432,14 +449,16 @@ def decide_decimal(cells: Sequence[str]) -> tuple[DecimalMark | None, list[str]]
     marked = [c for c in cells if "." in c or "," in c]
     if not marked:
         return None, []
-    fitting: list[DecimalMark] = [m for m in (".", ",") if all(_parses(c, m) for c in cells)]
-    if not fitting:
-        return None, ["decimal mark: values do not parse with a single decimal mark"]
+    # A mark fits when every cell is a number and none contains the other mark.
+    text = "".join(marked)
+    fitting = [m for m in DECIMAL_MARKS if OTHER_MARK[m] not in text]
+    if not fitting or not all_numbers(cells):
+        return None, [f"{DECIMAL_AMBIGUITY}values do not parse with a single decimal mark"]
     mark = fitting[0]  # exactly one: a cell with a mark fails under the other mark
-    if not any(_unambiguous(c) for c in marked):
+    if not any(shows_mark(c) for c in marked):
         example = marked[0].strip()
         return None, [
-            f"decimal mark: every value with a separator (e.g. {example!r}) could also "
+            f"{DECIMAL_AMBIGUITY}every value with a separator (e.g. {example!r}) could also "
             f"use {mark!r} as a thousands separator"
         ]
     return mark, []

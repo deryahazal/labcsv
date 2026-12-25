@@ -70,6 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="metadata key whose value must stay the same in later files "
         "(Gamry: TAG, CONVENTION and IRCOMP are pinned by default)",
     )
+    sp.add_argument(
+        "--missing",
+        action="append",
+        default=[],
+        metavar="CODE",
+        help="exact cell text that stands for a missing value in the mapped columns, "
+        "e.g. --missing=NaN --missing=-999 (write the = before a code that starts with '-')",
+    )
     sp.add_argument("--decimal", choices=[".", ","], help="decimal mark if the file cannot tell")
     sp.add_argument("--out", required=True, help="template path, named <id>.v<version>.json")
 
@@ -218,7 +226,8 @@ def _convert(args: argparse.Namespace, out: TextIO) -> int:
 
     width = max((len(s.value) for s in Status), default=0)
     for o in report.outcomes:
-        detail = f"-> {o.output.as_posix()} ({o.points} points)" if o.output else ""
+        noted = f", {o.warnings} warning{'s' if o.warnings > 1 else ''}" if o.warnings else ""
+        detail = f"-> {o.output.as_posix()} ({o.points} points{noted})" if o.output else ""
         if o.problems:
             more = f" (+{len(o.problems) - 1} more)" if len(o.problems) > 1 else ""
             detail = f"{o.problems[0]}{more}"
@@ -226,6 +235,8 @@ def _convert(args: argparse.Namespace, out: TextIO) -> int:
     counts = ", ".join(f"{report.count(s)} {s.value}" for s in Status if report.count(s))
     out.write(f"\n{len(report.outcomes)} file(s): {counts or 'none found'}\n")
     out.write(f"output: {out_dir} (see summary.csv and *.provenance.json)\n")
+    if any(o.output and o.warnings for o in report.outcomes):
+        out.write('warnings: listed under "warnings" in the *.provenance.json files\n')
 
     if report.count(Status.ERROR):
         return EXIT_ERROR
@@ -250,6 +261,7 @@ def _make_template(args: argparse.Namespace, out: TextIO) -> int:
             tables=args.tables,
             decimal=args.decimal,
             pins=args.pin,
+            missing_values=args.missing,
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         saved = save_template(template, target.parent)
@@ -270,6 +282,8 @@ def _make_template(args: argparse.Namespace, out: TextIO) -> int:
         if c.from_file:
             out.write(f"  pinned {name} = {c.value!r} (file key {c.from_file})\n")
     check = convert_parsed(pf, template, file_id="check")
+    for code, cells in check.missing_codes.items():
+        out.write(f"  missing value {code!r}: {sum(cells.values())} cell(s) in this file\n")
     out.write(f"check on {path.name}: {check.status.value}\n")
     for found in check.problems[:_MAX_LISTED]:
         out.write(f"  - {found.describe()}\n")
