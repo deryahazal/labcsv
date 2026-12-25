@@ -38,7 +38,8 @@ LabCSV makes these decisions explicit and refuses to repeat them silently.
 - a unit outside its unit table
 - a table shorter than it declares (`CURVE TABLE 5258` with 10 rows)
 - a changed setup in a Gamry file (experiment type, current convention, IR compensation)
-- a point the instrument flagged as an error (Gamry `Over` column)
+- a point the instrument flagged as an error (Gamry `Over`, EC-Lab `error`)
+- a date and time where elapsed seconds are expected (EC-Lab `time/s`)
 
 Such files end as `needs_review`, with the reason and the source line.
 
@@ -100,11 +101,12 @@ and the provenance record. A worked example with plots:
 |---|---|
 | Generic CSV / TSV | one table; `,` `;` or tab; `.` or `,` decimal mark; optional unit row |
 | Gamry Framework DTA | chronoamperometry and cyclic voltammetry; one or more `CURVE` tables |
+| BioLogic EC-Lab `.mpt` | chronoamperometry and cyclic voltammetry (CV, CVA); elapsed time |
 
 ## Status
 
-Alpha. Tested on synthetic files and public Gamry test files, and
-cross-checked row by row against an independent reader (gamry-parser);
+Alpha. Tested on synthetic files and public Gamry and BioLogic files, and
+cross-checked row by row against independent readers (gamry-parser, ixdat);
 not yet validated on complete laboratory exports. Details:
 [supported exports](https://github.com/deryahazal/labcsv/blob/main/docs/supported-exports.md),
 [output format](https://github.com/deryahazal/labcsv/blob/main/docs/data-contract.md),
@@ -114,6 +116,7 @@ not yet validated on complete laboratory exports. Details:
 ## License
 
 Code: MIT. Example data: CC BY 4.0. Third-party test files keep their own
-licenses (see `tests/fixtures/gamry_parser/NOTICE`). How to cite:
+licenses: MIT, CC BY 4.0 or CC0 (see `tests/fixtures/gamry_parser/NOTICE` and
+`tests/fixtures/biologic/NOTICE`). How to cite:
 [CITATION.cff](https://github.com/deryahazal/labcsv/blob/main/CITATION.cff), archived on Zenodo as
 [doi:10.5281/zenodo.24710853](https://doi.org/10.5281/zenodo.24710853).

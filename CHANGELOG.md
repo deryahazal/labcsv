@@ -31,8 +31,29 @@ prepared for that release.
   take part in decimal mark detection. Zero is not accepted as a code, and each
   use of a code that could be a reading gives a warning. Templates without the key
   work as before; version 0.1.2 and older reject templates that have it.
+- BioLogic EC-Lab text exports (`.mpt`) for chronoamperometry and cyclic
+  voltammetry (CV, CVA), status beta. The column header is taken from line 2 and
+  checked, the loop block gives the declared number of rows, and parameters keep
+  their line numbers. A date and time in `time/s` is never converted. A point
+  whose column `error` is not 0 makes the file `needs_review`, like Gamry `Over`,
+  and is counted in `flagged_points`. A last field that was cut off is recognised
+  where the rows above have one number format.
+- `make-template` maps `time/s`, `Ewe/V` and the current column of EC-Lab files,
+  asks if there are two current columns, and pins the technique. Templates
+  `biologic-mpt-ca.v1` and `biologic-mpt-cv.v1`; a template records the exact
+  columns, so most exports need their own.
+- Public `.mpt` files as test data (MIT, CC BY 4.0, CC0; see NOTICE) and a
+  cross-check of every row and column against ixdat in the extra `crosscheck`.
 
 ### Changed
+- `--redact` masks user, file, folder, host, address, device, channel, setting
+  file and comments of EC-Lab files. For every format, a masked value is now also
+  masked where it occurs in other metadata and conditions, and so are absolute
+  paths. The limits are in docs/data-contract.md.
+- A file whose selected tables have no data rows is `needs_review`; it used to be
+  converted to an empty table. `inspect` reports it too.
+- Date and time text in a time column is one problem for the column instead of
+  one per row.
 - Package metadata: classifiers, project links (documentation, changelog,
   issues, DOI) and an explicit sdist file list.
 - README: install from PyPI; links work on the PyPI page.
@@ -59,6 +80,11 @@ prepared for that release.
 - Gamry files: a count too long to read (more than 640 digits) no longer gives
   the state `error`. A declared row count of that length is a problem
   (`needs_review`), a note count a warning.
+- A selected table whose columns or units differ from the first one is not
+  converted, and the problem gives the number of its rows (`needs_review`). Such
+  a file ended as `error` if a mapped column was missing. Otherwise
+  `Result.rows(allow_review=True)` could fail, leave out a column, or give values
+  read with the unit of the first table.
 
 ## [0.1.2] - 2026-12-01
 

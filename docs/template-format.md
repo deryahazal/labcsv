@@ -174,7 +174,8 @@ repeat with the same value:
   name, if the file has one.
 
 `labcsv make-template` pins `TAG`, `CONVENTION` and `IRCOMP` automatically for
-Gamry files (when present) and any other key given with `--pin KEY`. Gamry
+Gamry files and `Technique` for EC-Lab files (when present), and any other key
+given with `--pin KEY`. Gamry
 values are stored as the raw codes found in the file; LabCSV does not
 translate them (Gamry documents its default convention as anodic current
 positive, but the meaning of each code is not documented in the file).

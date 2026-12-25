@@ -6,11 +6,14 @@ in tests/fixtures/gamry_parser), not from LabCSV output.
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+import labcsv
+from labcsv.batch import convert_path
 from labcsv.convert import ConversionResult, Status, convert_parsed
 from labcsv.lines import LineKind
 from labcsv.readers import ParsedFile, choose_reader, read_file
@@ -231,6 +234,127 @@ def test_repeated_table_name_needs_review(tmp_path: Path) -> None:
     r = convert_parsed(pf, template, file_id="x")
     assert r.status is Status.NEEDS_REVIEW
     assert any("occurs more than once" in p.reason for p in r.problems)
+
+
+_FIRST = (
+    ("Pt", "T", "Vf", "Im", "Temp"),
+    ("#", "s", "V", "A", "C"),
+    [("0", "0.5", "0.2", "1E-3", "25.1"), ("1", "1.0", "0.3", "2E-3", "25.2")],
+)
+_Table = tuple[tuple[str, ...], tuple[str, ...], list[tuple[str, ...]]]
+
+
+def _two_tables(tmp_path: Path, second: _Table) -> Path:
+    text = "EXPLAIN\nTAG\tCV\n"
+    for name, (columns, units, rows) in (("CURVE1", _FIRST), ("CURVE2", second)):
+        text += f"{name}\tTABLE\t{len(rows)}\n"
+        text += "".join("\t" + "\t".join(cells) + "\n" for cells in (columns, units, *rows))
+    return _dta(tmp_path, text)
+
+
+@pytest.mark.parametrize("missing", [None, ["-999"]])
+@pytest.mark.parametrize(
+    "second",
+    [
+        # no mapped column "Im"
+        (("Pt", "T", "Vf", "Temp"), ("#", "s", "V", "C"), [("0", "0.5", "-999", "25.1")]),
+        # no unmapped column "Temp"
+        (("Pt", "T", "Vf", "Im"), ("#", "s", "V", "A"), [("0", "0.5", "-999", "1E-3")]),
+        # one unmapped column more, with an instrument flag
+        ((*_FIRST[0], "Over"), (*_FIRST[1], "bits"), [("0", "0.5", "0.2", "1E-3", "25", "x")]),
+        # another unit: 200.5 mV must not become 200.5 V
+        (_FIRST[0], ("#", "s", "mV", "A", "C"), [("0", "0.5", "200.5", "1E-3", "25.1")]),
+    ],
+    ids=["mapped-missing", "aux-missing", "aux-added", "other-unit"],
+)
+def test_selected_tables_that_differ(
+    tmp_path: Path, second: _Table, missing: list[str] | None
+) -> None:
+    source = _two_tables(tmp_path, second)
+    data = {
+        "labcsv_template": 1,
+        "id": "t",
+        "version": 1,
+        "profile": "electrochemistry",
+        "signature": {
+            "delimiter": "\t",
+            "decimal": ".",
+            "header": list(_FIRST[0]),
+            "unit_row": list(_FIRST[1]),
+            "blocks": "multiple",
+            "tables": "CURVE",
+        },
+        "fields": {
+            "time_s": {"source": "T", "unit": "s"},
+            "potential_V": {"source": "Vf", "unit": "V"},
+            "current_A": {"source": "Im", "unit": "A"},
+        },
+    }
+    if missing is not None:
+        data["missing_values"] = missing
+    template = template_from_dict(data)
+    # EXPLAIN, TAG, then CURVE1 in lines 3 to 7 and CURVE2 with its header in line 9
+    reason = (
+        "table CURVE2 has different columns or units than CURVE1; its 1 row(s) are not converted"
+    )
+
+    result = labcsv.convert(source, template)
+    assert result.status is Status.NEEDS_REVIEW
+    assert [(p.line, p.reason) for p in result.problems] == [(9, reason)]
+    rows = result.rows(allow_review=True)
+    assert [(r["block_id"], r["source_line"], r["potential_V"], r["aux__Temp"]) for r in rows] == [
+        ("CURVE1", 6, D("0.2"), "25.1"),
+        ("CURVE1", 7, D("0.3"), "25.2"),
+    ]
+
+    out = tmp_path / "out"
+    (outcome,) = convert_path(source, template, out).outcomes
+    assert (outcome.status, outcome.output) == (Status.NEEDS_REVIEW, None)
+    assert outcome.problems == (f"line 9: {reason}",)
+    record = json.loads((out / "x.provenance.json").read_text(encoding="utf-8"))
+    assert record["status"] == "needs_review"
+    assert record["problems"] == [{"line": 9, "column": None, "reason": reason}]
+    assert record["points"] == 2
+    assert [(t["id"], t["selected"], t["read_rows"]) for t in record["tables"]] == [
+        ("CURVE1", True, 2),
+        ("CURVE2", True, 1),
+    ]
+    assert record["lines"]["data"] == 3
+
+
+def test_first_table_empty_and_second_different(tmp_path: Path) -> None:
+    """The message names only the table that was to be converted."""
+    text = "EXPLAIN\nTAG\tCV\nCURVE1\tTABLE\t0\n\tT\tVf\tIm\n\ts\tV\tA\n"
+    text += "CURVE2\tTABLE\t1\n\tT\tVf\n\ts\tV\n\t0.5\t0.2\n"
+    pf = read_file(_dta(tmp_path, text))
+    assert [b.id for b in pf.blocks] == ["CURVE1", "CURVE2"]
+    template = template_from_dict(
+        {
+            "labcsv_template": 1,
+            "id": "t",
+            "version": 1,
+            "profile": "electrochemistry",
+            "signature": {
+                "delimiter": "\t",
+                "decimal": ".",
+                "header": ["T", "Vf", "Im"],
+                "unit_row": ["s", "V", "A"],
+                "blocks": "multiple",
+                "tables": "CURVE",
+            },
+            "fields": {
+                "time_s": {"source": "T", "unit": "s"},
+                "potential_V": {"source": "Vf", "unit": "V"},
+                "current_A": {"source": "Im", "unit": "A"},
+            },
+        }
+    )
+    result = convert_parsed(pf, template, file_id="x")
+    assert result.status is Status.NEEDS_REVIEW
+    assert [p.reason for p in result.problems] == [
+        "table CURVE2 has different columns or units than CURVE1; its 1 row(s) are not converted",
+        "no data rows in table CURVE1",
+    ]
 
 
 def test_conflicting_parameter_is_an_issue(tmp_path: Path) -> None:

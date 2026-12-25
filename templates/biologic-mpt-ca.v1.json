@@ -1,0 +1,64 @@
+{
+  "labcsv_template": 1,
+  "id": "biologic-mpt-ca",
+  "version": 1,
+  "profile": "electrochemistry",
+  "signature": {
+    "delimiter": "\t",
+    "decimal": null,
+    "header": [
+      "mode",
+      "ox/red",
+      "error",
+      "control changes",
+      "Ns changes",
+      "counter inc.",
+      "Ns",
+      "time/s",
+      "control/V",
+      "Ewe/V",
+      "<I>/mA",
+      "dQ/C",
+      "(Q-Qo)/C",
+      "I Range",
+      "Rcmp/Ohm",
+      "Q charge/discharge/mA.h",
+      "half cycle",
+      "Energy charge/W.h",
+      "Energy discharge/W.h",
+      "Capacitance charge/µF",
+      "Capacitance discharge/µF",
+      "Q discharge/mA.h",
+      "Q charge/mA.h",
+      "Capacity/mA.h",
+      "Efficiency/%",
+      "cycle number",
+      "P/W"
+    ],
+    "unit_row": null,
+    "blocks": "single"
+  },
+  "data_start": "after_header",
+  "fields": {
+    "time_s": {
+      "source": "time/s",
+      "unit": "s"
+    },
+    "potential_V": {
+      "source": "Ewe/V",
+      "unit": "V"
+    },
+    "current_A": {
+      "source": "<I>/mA",
+      "unit": "mA"
+    }
+  },
+  "conditions": {
+    "technique": {
+      "value": "Chronoamperometry / Chronocoulometry",
+      "origin": "template",
+      "from_file": "Technique"
+    }
+  },
+  "per_file_required": []
+}

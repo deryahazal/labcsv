@@ -6,7 +6,7 @@
 2. template signature does not fit the file   -> ``needs_review`` (drift)
 3. any problem while converting               -> ``needs_review``
    (issue lines, unparseable or ambiguous cells, missing per-file values,
-   file metadata that contradicts a template or user value)
+   file metadata that contradicts a template or user value, no data rows)
 4. otherwise                                  -> ``converted``
 
 Points are computed even for ``needs_review`` so that a report can show them,
@@ -26,6 +26,7 @@ Rules kept here, in one place:
 from __future__ import annotations
 
 import csv
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ from labcsv.numbers import (
     may_be_reading,
     parse_number,
 )
-from labcsv.readers.base import Block, MetaValue, ParsedFile
+from labcsv.readers.base import Block, MetaValue, ParsedFile, RawCell
 from labcsv.sniff import is_missing_token, mostly_numbers, shows_mark
 from labcsv.template import (
     PROFILES,
@@ -140,7 +141,8 @@ class ConversionResult:
     problems: tuple[Problem, ...] = ()
     warnings: tuple[str, ...] = ()
     missing_cells: int = 0  # empty source cells in mapped columns
-    flagged_points: int = 0  # points the instrument marked (e.g. Gamry "Over")
+    # points the instrument marked (Gamry "Over", EC-Lab "error")
+    flagged_points: int = 0
     # declared missing-value code -> target field -> cells; codes without a
     # match have an empty mapping
     missing_codes: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
@@ -253,6 +255,11 @@ def _resolve_values(
 
 # --------------------------------------------------------------------------- conversion
 
+# "11/20/2024 11:38:41.707", "2024-11-20T11.38.41". A number never looks like this.
+_DATE_AND_TIME = re.compile(
+    r"[0-9]{1,4}(?P<sep>[/.-])[0-9]{1,2}(?P=sep)[0-9]{1,4}[ T][0-9]{1,2}[:.][0-9]{2}.*"
+)
+
 
 def _convert_block(
     block: Block,
@@ -268,6 +275,7 @@ def _convert_block(
     aux_indexes = {c: block.column_index(c) for c in aux_columns}
     missing = 0
     points: list[Point] = []
+    dates: dict[str, list[RawCell]] = {}  # time column -> cells with a date and time
     for seq, row in enumerate(block.rows):
         values: dict[str, Decimal | None] = {}
         for report in reports:
@@ -280,6 +288,11 @@ def _convert_block(
             if stripped in declared:  # exact text: "-999" is not "-999.0"
                 values[report.target] = None
                 codes[stripped, report.target] += 1
+                continue
+            if report.quantity == "time" and _DATE_AND_TIME.fullmatch(stripped):
+                cell = RawCell(stripped, row.line, indexes[report.target])
+                dates.setdefault(report.source, []).append(cell)
+                values[report.target] = None
                 continue
             if mark is None and ("." in text or "," in text):
                 # Without a decided mark each cell would pick its own reading.
@@ -300,6 +313,16 @@ def _convert_block(
                 values[report.target] = None
         aux = {c: row.cells[i] for c, i in aux_indexes.items()}
         points.append(Point(seq, row.line, block.id, values, aux))
+    # An export option writes such text in every row: one problem is enough.
+    problems += [
+        Problem(
+            f"{cells[0].text!r} is a date and time, not an elapsed time; {len(cells)} cell(s) "
+            "of this column are not converted (export the file with elapsed time)",
+            line=cells[0].line,
+            column=source,
+        )
+        for source, cells in dates.items()
+    ]
     return points, aux_columns, missing
 
 
@@ -373,15 +396,21 @@ def convert_parsed(
     for name in sorted({i for i in ids if ids.count(i) > 1}):
         problems.append(Problem(f"table name {name!r} occurs more than once"))
 
+    # The template was compared with the first table only. A table that differs
+    # from it may lack a mapped column or give it in another unit.
     first = selected[0]
-    for block in selected[1:]:
-        if block.columns != first.columns or block.units != first.units:
-            problems.append(
-                Problem(
-                    f"table {block.id} has different columns or units than {first.id}",
-                    line=block.header_line,
-                )
+    fitting: list[Block] = []
+    for block in selected:
+        if block.columns == first.columns and block.units == first.units:
+            fitting.append(block)
+            continue
+        problems.append(
+            Problem(
+                f"table {block.id} has different columns or units than {first.id}; "
+                f"its {len(block.rows)} row(s) are not converted",
+                line=block.header_line,
             )
+        )
     for block in selected:
         if block.declared_rows is not None and block.declared_rows != len(block.rows):
             problems.append(
@@ -403,13 +432,16 @@ def convert_parsed(
     codes: Counter[tuple[str, str]] = Counter()  # (code, target field) -> cells
     declared = frozenset(template.missing_values)
     flagged = 0
-    for block in selected:
+    for block in fitting:
         block_points, aux_columns, block_missing = _convert_block(
             block, reports, mark, problems, codes, declared
         )
         points += block_points
         missing += block_missing
         flagged += _check_flags(pf.reader, block, problems)
+    if not points:
+        names = ", ".join(b.id for b in fitting)
+        problems.append(Problem(f"no data rows in table {names}", line=first.header_line))
 
     missing_codes = {
         code: {r.target: codes[code, r.target] for r in reports if codes[code, r.target]}
@@ -417,7 +449,7 @@ def convert_parsed(
     }
     warnings += _numeric_code_warnings(missing_codes, reports)
     if mark is not None:
-        problems += _against_mark(pf, selected, reports, mark, declared)
+        problems += _against_mark(pf, tuple(fitting), reports, mark, declared)
 
     conditions, conflicts, value_problems, value_warnings = _resolve_values(
         pf, template, user_values, derived_conditions(first, reports)
@@ -532,11 +564,15 @@ def _other_mark_elsewhere(
     return None
 
 
-# Columns in which an instrument marks the condition of each point, by reader.
-# Gamry documents "Over" only as "a code indicating various kinds of error
-# conditions"; a clean point is all dots. The meaning of each character is not
-# documented, so any other character is reported as it is, not interpreted.
-FLAG_COLUMNS: dict[str, tuple[str, str]] = {"gamry_dta": ("Over", ".")}
+# Columns in which an instrument marks the condition of each point, by reader:
+# name, the character that fills the cell of a clean point, and what a flag says.
+# A flag is reported as it is, not interpreted: Gamry documents "Over" only as
+# "a code indicating various kinds of error conditions", and the EC-Lab manual
+# calls "error" an error bit and says nothing more.
+FLAG_COLUMNS: dict[str, tuple[str, str, str]] = {
+    "gamry_dta": ("Over", ".", "the instrument reported an error condition for this point"),
+    "biologic_mpt": ("error", "0", "EC-Lab set its error flag on this row"),
+}
 
 
 def _check_flags(reader: str, block: Block, problems: list[Problem]) -> int:
@@ -544,7 +580,7 @@ def _check_flags(reader: str, block: Block, problems: list[Problem]) -> int:
     spec = FLAG_COLUMNS.get(reader)
     if spec is None or spec[0] not in block.columns:
         return 0
-    column, clean = spec
+    column, clean, meaning = spec
     index = block.column_index(column)
     flagged = 0
     for row in block.rows:
@@ -552,12 +588,7 @@ def _check_flags(reader: str, block: Block, problems: list[Problem]) -> int:
         if text and set(text) != {clean}:
             flagged += 1
             problems.append(
-                Problem(
-                    f"instrument flag {text!r}: the instrument reported an error "
-                    "condition for this point",
-                    line=row.line,
-                    column=column,
-                )
+                Problem(f"instrument flag {text!r}: {meaning}", line=row.line, column=column)
             )
     return flagged
 

@@ -52,7 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="TARGET=COLUMN",
-        help="e.g. current_A='I/mA' (Gamry files default to T, Vf, Im)",
+        help="e.g. current_A='I/mA' (Gamry files default to T, Vf, Im; "
+        "EC-Lab files to time/s, Ewe/V and I/mA or <I>/mA)",
     )
     sp.add_argument(
         "--unit",
@@ -68,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="KEY",
         help="metadata key whose value must stay the same in later files "
-        "(Gamry: TAG, CONVENTION and IRCOMP are pinned by default)",
+        "(pinned by default: TAG, CONVENTION and IRCOMP for Gamry, Technique for EC-Lab)",
     )
     sp.add_argument(
         "--missing",
@@ -95,7 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", required=True, help="new or empty output folder")
     sp.add_argument("--decimal", choices=[".", ","])
     sp.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    sp.add_argument("--redact", action="store_true", help="mask operator, paths and serials")
+    sp.add_argument(
+        "--redact", action="store_true", help="mask operator, paths, serials and similar"
+    )
     return p
 
 
@@ -126,7 +129,7 @@ def print_inspection(pf: ParsedFile, out: TextIO) -> bool:
     w(f"decimal:     {pf.decimal!r}\n" if pf.decimal else "decimal:     not decided\n")
 
     w(f"reader:      {pf.reader}\n")
-    truncated = []
+    incomplete = []
     for block in pf.blocks:
         if len(pf.blocks) > 1 or block.id != "0":
             w(f"table:       {block.id}\n")
@@ -141,10 +144,12 @@ def print_inspection(pf: ParsedFile, out: TextIO) -> bool:
         if block.declared_rows is not None:
             w(f"declared:    {block.declared_rows} rows\n")
             if block.declared_rows != len(block.rows):
-                truncated.append(
+                incomplete.append(
                     f"table {block.id} declares {block.declared_rows} rows "
                     f"but {len(block.rows)} were read"
                 )
+        if not block.rows:
+            incomplete.append(f"table {block.id} has no data rows")
     if pf.meta:
         items = list(pf.meta.items())
         w(f"metadata ({len(items)}):\n")
@@ -174,7 +179,7 @@ def print_inspection(pf: ParsedFile, out: TextIO) -> bool:
             w(f"  ... {len(issues) - _MAX_LISTED} more\n")
     sections = (
         ("ambiguities", pf.ambiguities),
-        ("warnings", (*pf.warnings, *truncated)),
+        ("warnings", (*pf.warnings, *incomplete)),
     )
     for title, messages in sections:
         if messages:
@@ -182,7 +187,7 @@ def print_inspection(pf: ParsedFile, out: TextIO) -> bool:
             for message in messages:
                 w(f"  - {message}\n")
 
-    needs_review = bool(issues or pf.ambiguities or pf.warnings or truncated or not pf.blocks)
+    needs_review = bool(issues or pf.ambiguities or pf.warnings or incomplete or not pf.blocks)
     w("status:      " + ("needs review" if needs_review else "ok") + "\n")
     return needs_review
 
