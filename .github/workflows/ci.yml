@@ -37,7 +37,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest
+      # One job also measures branch coverage (minimum in pyproject.toml).
+      - run: python -m pytest ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13' && '--cov' || '' }}
         env:
           HYPOTHESIS_PROFILE: ci
 

@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keeps the actions in .github/workflows current. Python packages are not
+  # listed: labcsv has no runtime dependencies, and CI installs the latest
+  # development tools on every run.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

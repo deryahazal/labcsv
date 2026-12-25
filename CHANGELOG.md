@@ -29,6 +29,8 @@ prepared for that release.
   issues, DOI) and an explicit sdist file list.
 - README: install from PyPI; links work on the PyPI page.
 - CI builds the package and checks its metadata with `twine check --strict`.
+- CI measures branch coverage and requires at least 90 %. Dependabot keeps the
+  GitHub Actions current; an optional pre-commit configuration runs ruff.
 
 ## [0.1.2] - 2026-12-01
 
